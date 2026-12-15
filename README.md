@@ -44,7 +44,7 @@ Start here: **[Collection 1 execution guide](water_landsat_30m/collection_01/REA
 
 ## Contact
 
-- Water methodology and scripts: Regino, Water focal point · <reginoa579@gmail.com>
+- Water methodology and scripts: Regino Acosta, Water focal point · <reginoa579@gmail.com>
 - This repository (structure, documentation, issues): Claudia Palacios, repository management and technical documentation, MapBiomas Paraguay · <cpalacios01@gmail.com>
 
 More about MapBiomas Paraguay: <https://paraguay.mapbiomas.org>

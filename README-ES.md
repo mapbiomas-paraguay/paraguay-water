@@ -44,7 +44,7 @@ Empezá por acá: **[Guía de ejecución de la Colección 1](water_landsat_30m/c
 
 ## Contacto
 
-- Metodología y scripts de Agua: Regino, punto focal de Agua · <reginoa579@gmail.com>
+- Metodología y scripts de Agua: Regino Acosta, punto focal de Agua · <reginoa579@gmail.com>
 - Este repositorio (estructura, documentación, consultas): Claudia Palacios, gestión de repositorios y documentación técnica, MapBiomas Paraguay · <cpalacios01@gmail.com>
 
 Más sobre MapBiomas Paraguay: <https://paraguay.mapbiomas.org>
