@@ -1,0 +1,590 @@
+ 
+/*******************************************************************************
+ * MAPBIOMAS AGUA PARAGUAY
+ * Collection 1
+ *
+ * Script: Temporal Gap Filling
+ *
+ * Objective:
+ * Fill pixels with no observation (class 5) by retrieving
+ * the nearest valid classification in time, within a
+ * five-year temporal window.
+ *
+ * Input:
+ * Annual refined classification images, with 12 monthly bands.
+ *
+ * Output:
+ * Annual images with 12 bands (w_1 to w_12).
+ *
+ * IMPORTANT:
+ * - Verify that all five assets for each temporal window exist.
+ * - Export is disabled by default.
+ *******************************************************************************/
+
+
+// ============================================================================
+// 1. GENERAL CONFIGURATION
+// ============================================================================
+
+var CONFIG = {
+
+  country: 'Paraguay',
+
+  startYear: 1985,
+  endYear: 2025,
+
+  windowSize: 5,
+
+  // Input folder.
+  inputFolder:
+    'projects/mapbiomas-paraguay/assets/WATER/COLLECTION-1/01-RESULT/POSTPROCESSING/02-mask-02',
+
+  // Input asset prefix.
+  inputPrefix: 'water-mask-',
+
+  // Output folder.
+  outputFolder:
+    'projects/mapbiomas-paraguay/assets/WATER/COLLECTION-1/01-RESULT/POSTPROCESSING/03-gap-02',
+
+  outputPrefix: 'geolim-water-gap-',
+
+  // Export parameters.
+  export: {
+    enabled: false,
+    scale: 30,
+    maxPixels: 1e13
+  },
+
+  // Visualization.
+  visualization: {
+    enabled: true,
+    month: 1,
+    showInput: false,
+    showOutput: false
+  },
+
+  // No-observation class code.
+  noObservationClass: 5,
+
+  // Number of monthly bands per year.
+  monthsPerYear: 12
+
+};
+
+
+// ============================================================================
+// 2. AUXILIARY DATA
+// ============================================================================
+
+var country = ee.FeatureCollection(
+  'projects/mapbiomas-paraguay/assets/WATER/AUXILIARY_DATA/geometria_limite_py'
+);
+
+var exportRegion = country.geometry().bounds();
+
+var waterPalette = [
+  '0000ff',
+  '009900',
+  '5af100',
+  'ffffff',
+  '000000',
+  'ff0000',
+  'ff60c7',
+  'c6c6c6',
+  'ffff00'
+];
+
+var visualization = {
+  min: 1,
+  max: 9,
+  palette: waterPalette
+};
+
+
+// ============================================================================
+// 3. TEMPORAL CONFIGURATION
+// ============================================================================
+
+var years = [];
+
+for (
+  var year = CONFIG.startYear;
+  year <= CONFIG.endYear;
+  year++
+) {
+  years.push(year);
+}
+
+
+// Names of the twelve monthly bands.
+var monthlyBandNames = [];
+
+for (var month = 1; month <= CONFIG.monthsPerYear; month++) {
+  monthlyBandNames.push('w_' + month);
+}
+
+
+// Names of the 60 bands in the temporal window.
+var allBandNames = [];
+
+for (
+  var band = 1;
+  band <= CONFIG.windowSize * CONFIG.monthsPerYear;
+  band++
+) {
+  allBandNames.push('w_' + band);
+}
+
+
+// ============================================================================
+// 4. AUXILIARY FUNCTIONS
+// ============================================================================
+
+/**
+ * Calculates the first year of a five-year temporal window.
+ *
+ * For boundary years, shifts the window to keep it within
+ * the available period.
+ */
+function getWindowStartYear(year) {
+
+  var halfWindow = Math.floor(CONFIG.windowSize / 2);
+
+  return Math.max(
+    CONFIG.startYear,
+    Math.min(
+      year - halfWindow,
+      CONFIG.endYear - CONFIG.windowSize + 1
+    )
+  );
+
+}
+
+
+/**
+ * Generates the list of years in the temporal window.
+ */
+function getWindowYears(year) {
+
+  var firstYear = getWindowStartYear(year);
+
+  var windowYears = [];
+
+  for (
+    var i = 0;
+    i < CONFIG.windowSize;
+    i++
+  ) {
+    windowYears.push(firstYear + i);
+  }
+
+  return windowYears;
+
+}
+
+
+/**
+ * Builds the path to an annual asset.
+ */
+function getInputAsset(year) {
+
+  return CONFIG.inputFolder +
+    '/' +
+    CONFIG.inputPrefix +
+    year;
+
+}
+
+
+/**
+ * Loads the images in a temporal window and organizes them
+ * into a 60-band multiband image.
+ *
+ * The chronological order of the images is preserved.
+ */
+function loadTemporalWindow(windowYears) {
+
+  var temporalImage = null;
+
+  windowYears.forEach(function(year) {
+
+    var assetId = getInputAsset(year);
+
+    var annualImage = ee.Image(assetId);
+
+    if (temporalImage === null) {
+
+      temporalImage = annualImage;
+
+    } else {
+
+      temporalImage = temporalImage.addBands(annualImage);
+
+    }
+
+  });
+
+  return temporalImage.rename(allBandNames);
+
+}
+
+
+/**
+ * Returns the sequence of candidate months to fill a pixel.
+ *
+ * The order alternates:
+ * 1. Following month.
+ * 2. Previous month.
+ * 3. Second following month.
+ * 4. Second previous month.
+ * ...
+ *
+ * If the window is at one of its boundaries, the sequence continues with the months
+ * available on the corresponding side.
+ */
+function getCandidateMonths(monthIndex, totalBands) {
+
+  var allMonths = ee.List.sequence(1, totalBands);
+
+  var previousMonths = allMonths
+    .slice(0, ee.Number(monthIndex).subtract(1))
+    .reverse();
+
+  var nextMonths = allMonths
+    .slice(monthIndex, totalBands);
+
+  var pairedMonths = nextMonths.zip(previousMonths);
+
+  var candidateMonths = ee.List(
+    ee.Algorithms.If(
+
+      nextMonths.size().gt(previousMonths.size()),
+
+      pairedMonths
+        .flatten()
+        .cat(nextMonths)
+        .distinct(),
+
+      pairedMonths
+        .flatten()
+        .cat(previousMonths)
+        .distinct()
+
+    )
+  );
+
+  return candidateMonths;
+
+}
+
+
+/**
+ * Fills a monthly band.
+ *
+ * The original classification takes priority.
+ * Class 5 pixels are masked and filled using
+ * the first temporal month with valid information.
+ */
+function fillMonthlyGaps(
+  temporalImage,
+  monthIndex,
+  totalBands
+) {
+
+  var targetBand = ee.String('w_')
+    .cat(ee.Number(monthIndex).format('%d'));
+
+  var actual = temporalImage
+    .select(targetBand)
+    .updateMask(
+      temporalImage
+        .select(targetBand)
+        .neq(CONFIG.noObservationClass)
+    );
+
+  var candidateMonths = getCandidateMonths(
+    monthIndex,
+    totalBands
+  );
+
+ var candidateIndexes = ee.List.sequence(
+  0,
+  candidateMonths.size().subtract(1)
+);
+
+var candidateImages = candidateIndexes.map(function(index) {
+
+  var candidateMonth = ee.Number(
+    candidateMonths.get(index)
+  );
+
+  var candidateBand = ee.String('w_')
+    .cat(candidateMonth.format('%d'));
+
+  var candidateImage = temporalImage
+    .select(candidateBand)
+    .updateMask(
+      temporalImage
+        .select(candidateBand)
+        .neq(CONFIG.noObservationClass)
+    );
+
+  return candidateImage
+    .rename('w')
+    .set('w', ee.Number(index).add(1));
+
+});
+
+  var candidates = ee.ImageCollection
+    .fromImages(candidateImages);
+
+  var currentImage = actual
+    .rename('w')
+    .set('w', 0);
+
+  // The priority order of the original algorithm is maintained.
+  // The current image takes priority over the candidate months.
+  var result = ee.ImageCollection
+    .fromImages([currentImage])
+    .merge(candidates)
+    .sort('w', false)
+    .mosaic();
+
+  return result.rename('w');
+
+}
+
+
+/**
+ * Processes the twelve months corresponding to the target year.
+ *
+ * monthIndexes contains the global positions of the bands
+ * within the 60-month temporal window.
+ */
+function processAnnualImage(
+  temporalImage,
+  year,
+  windowYears
+) {
+
+  var yearPosition = year - windowYears[0];
+
+  var firstMonthIndex =
+    yearPosition * CONFIG.monthsPerYear + 1;
+
+  var monthIndexes = [];
+
+  for (
+    var month = 0;
+    month < CONFIG.monthsPerYear;
+    month++
+  ) {
+
+    monthIndexes.push(firstMonthIndex + month);
+
+  }
+
+  var totalBands =
+    CONFIG.windowSize * CONFIG.monthsPerYear;
+
+  var outputImages = ee.List(monthIndexes).map(function(monthIndex) {
+
+    return fillMonthlyGaps(
+      temporalImage,
+      monthIndex,
+      totalBands
+    );
+
+  });
+
+  var output = ee.ImageCollection
+    .fromImages(outputImages)
+    .toBands()
+    .rename(monthlyBandNames);
+
+  return output
+    .set('year', year)
+    .set('country', CONFIG.country.toUpperCase());
+
+}
+
+
+// ============================================================================
+// 5. VISUALIZATION
+// ============================================================================
+
+function visualizeResults(
+  temporalImage,
+  outputImage,
+  year,
+  windowYears
+) {
+
+  if (!CONFIG.visualization.enabled) {
+    return;
+  }
+
+  var month = CONFIG.visualization.month;
+
+  var bandName = 'w_' + month;
+
+  if (CONFIG.visualization.showInput) {
+
+    var yearPosition = year - windowYears[0];
+
+    var globalBandIndex =
+      yearPosition * CONFIG.monthsPerYear + month;
+
+    var inputBandName = 'w_' + globalBandIndex;
+
+    Map.addLayer(
+      temporalImage
+        .select(inputBandName)
+        .rename(bandName),
+      visualization,
+      'Input ' + bandName + ' - ' + year,
+      false
+    );
+
+  }
+
+  if (CONFIG.visualization.showOutput) {
+
+    Map.addLayer(
+      outputImage.select(bandName),
+      visualization,
+      'Gap filling ' + bandName + ' - ' + year,
+      false
+    );
+
+  }
+
+}
+
+
+// ============================================================================
+// 6. EXPORT
+// ============================================================================
+
+function exportAnnualImage(outputImage, year) {
+
+  if (!CONFIG.export.enabled) {
+    print('Export disabled for year:', year);
+    return;
+  }
+
+  Export.image.toAsset({
+
+    image: outputImage,
+
+    description:
+      'Py-geolim-water_gap_' +
+      year +
+      '_' +
+      CONFIG.country,
+
+    assetId:
+      CONFIG.outputFolder +
+      '/' +
+      CONFIG.outputPrefix +
+      year,
+
+    region: exportRegion,
+
+    scale: CONFIG.export.scale,
+
+    pyramidingPolicy: {
+      '.default': 'mode'
+    },
+
+    maxPixels: CONFIG.export.maxPixels
+
+  });
+
+}
+
+
+// ============================================================================
+// 7. MAIN PROCESSING
+// ============================================================================
+
+function processYear(year) {
+
+  print('================================================');
+  print('PROCESSING YEAR:', year);
+  print('================================================');
+
+  // --------------------------------------------------------------------------
+  // 7.1. Building temporal window
+  // --------------------------------------------------------------------------
+
+  var windowYears = getWindowYears(year);
+
+  print('Temporal window:', windowYears);
+
+  // --------------------------------------------------------------------------
+  // 7.2. Loading images
+  // --------------------------------------------------------------------------
+
+  var temporalImage = loadTemporalWindow(windowYears);
+
+  print('Input image:', temporalImage);
+
+  print('Number of bands:', temporalImage.bandNames().size());
+
+  // --------------------------------------------------------------------------
+  // 7.3. Gap filling
+  // --------------------------------------------------------------------------
+
+  var outputImage = processAnnualImage(
+    temporalImage,
+    year,
+    windowYears
+  );
+
+  print('Output image:', outputImage);
+
+  // --------------------------------------------------------------------------
+  // 7.4. Metadata
+  // --------------------------------------------------------------------------
+
+  outputImage = outputImage
+    .set('year', year)
+    .set('version', 1)
+    .set('country', CONFIG.country.toUpperCase())
+    .set('process', 'temporal_gap_filling')
+    .set('window_start', windowYears[0])
+    .set('window_end', windowYears[windowYears.length - 1]);
+
+  // --------------------------------------------------------------------------
+  // 7.5. Visualización
+  // --------------------------------------------------------------------------
+
+  visualizeResults(
+    temporalImage,
+    outputImage,
+    year,
+    windowYears
+  );
+
+  // --------------------------------------------------------------------------
+  // 7.6. Exportación
+  // --------------------------------------------------------------------------
+
+  exportAnnualImage(
+    outputImage,
+    year
+  );
+
+}
+
+
+// ============================================================================
+// 8. EXECUTION
+// ============================================================================
+
+years.forEach(function(year) {
+
+  processYear(year);
+
+});

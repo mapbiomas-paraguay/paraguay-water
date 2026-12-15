@@ -1,0 +1,567 @@
+/**** Start of imports. If edited, may not auto-convert in the playground. ****/
+var geometry = 
+    /* color: #d63000 */
+    /* shown: false */
+    ee.Geometry.Polygon(
+        [[[-63.01639759558907, -18.821802321709914],
+          [-63.01639759558907, -27.84756240971674],
+          [-53.83182728308907, -27.84756240971674],
+          [-53.83182728308907, -18.821802321709914]]], null, false),
+    geometry2 = 
+    /* color: #ff0000 */
+    /* shown: false */
+    ee.Geometry.MultiPoint(
+        [[-57.641679133521116, -22.937763064897087],
+         [-57.476580830757484, -23.582899814225925]]),
+    geometry3 = /* color: #d63000 */ee.Geometry.MultiPoint(
+        [[-54.84097347892858, -25.453854485063548],
+         [-54.493160196662714, -25.48345269366131],
+         [-54.44149915270197, -25.459414236978247],
+         [-54.40733342709918, -25.44786452021623]]);
+/***** End of imports. If edited, may not auto-convert in the playground. *****/
+// ===================================================================
+// VISUALIZADOR MAPBIOMAS AGUA PARAGUAY - VERSIÓN 4
+// Basado en la metodología MapBiomas Brasil
+// A Todo Pulmón Paraguay Respira - 2026
+//reginoa579@gmail.com
+// ===================================================================
+
+
+var config = {
+  asset_base: 'projects/mapbiomas-paraguay/assets/WATER/COLLECTION-1/01-RESULT/clasificacion-02',
+  year: 1985,        // AÑO A VISUALIZAR
+  month: 1,         // MES A VISUALIZAR (1-12)
+  version: 2,
+  
+  // Configuración de visualización (Para dar flexibilidad)
+  show_mosaic: true,           // Mostrar mosaico Landsat
+  show_classification: true,   // Mostrar clasificación de agua
+  show_frequency: true,        // Mostrar frecuencia anual
+  show_annual: true,          // Mostrar clasificación anual
+  show_auxiliary_layers: true, // Mostrar capas auxiliares (pendiente, límites)
+  
+  // Cartas Paraguay (todas=12)
+  cartas: [
+    'SE-20-Z', 'SE-21-Y', 'SF-20-X', 'SF-21-V',
+    'SF-20-Z', 'SF-21-Y', 'SF-21-Z', 'SG-20-X',
+    'SG-21-V', 'SG-21-X', 'SG-21-Y', 'SG-21-Z'
+  ]
+};
+
+var palettes = {
+  classification: ['0000ff','2fedff','00aa00','ffffff','000000','ff0000','ff60c7','02f4ff','f4ff46'],
+  
+  frequency: ['ffffff','02ffe8','0066cc','000066'],
+  
+  mosaic_gains: [0.08, 0.06, 0.2]
+};
+
+var auxiliary_layers = {
+  // country_boundary: ee.FeatureCollection('projects/mapbiomas-territories/assets/TERRITORIES/LULC/PARAGUAY/COLLECTION3/WORKSPACE/POLITICAL_LEVEL_1'),
+  country_boundary: ee.FeatureCollection(geometry),
+  grids: ee.FeatureCollection('projects/mapbiomas-paraguay/assets/WATER/AUXILIARY_DATA/VECTOR/biggrids-paraguay'),
+  terrain: ee.Image('USGS/SRTMGL1_003'),
+  mapbiomas_collection: ee.Image('projects/mapbiomas-public/assets/paraguay/collection2/mapbiomas_paraguay_collection2_integration_v1')
+};
+
+auxiliary_layers.slope = ee.Terrain.slope(auxiliary_layers.terrain);
+var modules = require('users/schirmbeckj/MBAguaConeSul:Map001_module_month_water_py');
+
+function loadWaterCollection() {
+  print('Año:', config.year, '| Mes:', config.month, '| Versión:', config.version);
+  var collection = ee.ImageCollection([]);
+  var loaded_count = 0;
+  var failed_count = 0;
+  
+  
+  config.cartas.forEach(function(carta) {
+    var assetId = config.asset_base + '/geolim-' + config.year + '-' + carta + '-' + config.version;
+    
+    try {
+      var image = ee.Image(assetId)
+        .set('carta', carta)
+        .set('year', config.year)
+        .set('version', config.version);
+      collection = collection.merge(ee.ImageCollection([image]));
+      loaded_count++;
+      //print('✓ Cargada:', carta);
+    } catch (error) {
+      failed_count++;
+      //print('✗ Error cargando:', carta);
+    }
+  });
+  
+  print('Cartas cargadas exitosamente:', loaded_count);
+  print('Cartas fallidas:', failed_count);
+  
+  return collection;
+}
+
+/**
+ * Carga mosaico Landsat para el mes específico
+ */
+function loadLandsatMosaic() {
+  if (!config.show_mosaic) return null;
+  
+  //print('Carga Mosaico Lansat..');
+  var landsat_collection = modules.get_Collection2(
+    auxiliary_layers.country_boundary, 
+    70, // cloud cover
+    [config.year]
+  );
+  
+  // Filtro por fecha
+  var start = ee.Date.fromYMD(config.year, config.month, 1);
+  var end = start.advance(1, 'month');
+  
+  var monthly_mosaic = landsat_collection
+    .filterDate(start, end)
+    .filterBounds(auxiliary_layers.country_boundary)
+    .median();
+  
+  //print('Mosaico generado para:', start.format('YYYY-MM').getInfo());
+  
+  return monthly_mosaic;
+}
+
+function generateDerivedProducts(water_collection) {
+  var products = {};
+  
+  if (config.show_frequency || config.show_annual) {
+    var mosaic = water_collection.mosaic();
+    
+    if (config.show_frequency) {
+      // Calculo frecuencia anual de agua (clases 1, 2, 3)
+      var water_frequency = ee.Image(0);
+      for (var i = 1; i <= 12; i++) {
+        var month_water = mosaic.select('w_' + i)
+          .gte(1).and(mosaic.select('w_' + i).lte(3));
+        water_frequency = water_frequency.add(month_water);
+      }
+      products.frequency = water_frequency.rename('water_frequency');
+      //print('✓ Producto de frecuencia generado');
+    }
+    
+    if (config.show_annual) {
+      // Clasificación anual (agua presente ≥6 meses)
+      var annual_water = products.frequency ? 
+        products.frequency.gte(6).selfMask() : 
+        ee.Image(0); // Placeholder si no se calculó frecuencia
+      products.annual = annual_water.rename('water_annual');
+      //print('✓ Producto anual generado');
+    }
+  }
+  
+  return products;
+}
+
+function addLayersToMap(water_collection, landsat_mosaic, derived_products) {
+
+  if (landsat_mosaic && config.show_mosaic) {
+    Map.addLayer(landsat_mosaic, {
+      bands: ["swir1", "nir", "red"],
+      gain: palettes.mosaic_gains
+    }, 'Mosaico-' + config.month + '-' + config.year, true);
+    print('✓ Mosaico agregado');
+  }
+  
+  if (config.show_classification) {
+    var water_mosaic = water_collection.mosaic();
+    var band_name = 'w_' + config.month;
+    
+    Map.addLayer(water_mosaic.select(band_name), {
+      min: 1,
+      max: 9,
+      palette: palettes.classification
+    }, 'clasificacion- w_' + config.month + '-' + config.year, false);
+    print('✓ Clasificación de agua agregada');
+  }
+  
+  if (derived_products.frequency && config.show_frequency) {
+    Map.addLayer(derived_products.frequency.selfMask(), {
+      palette: palettes.frequency,
+      min: 0,
+      max: 12
+    }, 'Frecuencia', true);
+    print('✓ Frecuencia anual agregada');
+  }
+  
+  if (derived_products.annual && config.show_annual) {
+    Map.addLayer(derived_products.annual, {
+      palette: ['blue']
+    }, 'Anual', true);
+    print('✓ Clasificación anual agregada');
+  }
+  
+  
+  if (config.show_auxiliary_layers) {
+    /*
+    // Grilla específica (última carta como en el script original)
+    var grid_ultima = auxiliary_layers.grids.filter(ee.Filter.eq('grid_name', 'SG-21-X'));
+    Map.addLayer(grid_ultima, {}, 'ultima carta', false);
+    
+    // Pendientes
+    Map.addLayer(auxiliary_layers.slope.gte(25).selfMask(), {
+      palette: ['black']
+    }, 'slope>25', false);
+    
+    Map.addLayer(auxiliary_layers.slope.gte(20).selfMask(), {
+      palette: ['black']
+    }, 'slope>20', false);
+    
+    // Máscaras de sombra (placeholders como en script original)
+    var shademask2_v3 = ee.Image(0).clip(auxiliary_layers.country_boundary);
+    Map.addLayer(shademask2_v3.selfMask(), {
+      palette: ['aeaeae']
+    }, 'shademask2_v3', false);
+    
+    // SLP post2 (placeholder como en script original)
+    var slppost2 = ee.Image(0).clip(auxiliary_layers.country_boundary);
+    Map.addLayer(slppost2, {
+      min: 0,
+      max: 100,
+      palette: ["0617ff","108fff","16fff6","14ff33","cdff12","f9ff0c","ffc416","ff0000"]
+    }, 'slppost2', false);
+    */
+    
+    // Límites
+    Map.addLayer(auxiliary_layers.country_boundary, {}, 'Límite Paraguay', false);
+    //Map.addLayer(auxiliary_layers.country_boundary, {}, 'region_6', false);
+    print('✓ Capas auxiliares agregadas');
+  }
+}
+
+
+function createLegend() {
+  
+  if (legendPanel) {
+    Map.remove(legendPanel);
+  }
+
+  var legend = ui.Panel({
+    style: {
+      position: 'bottom-right',
+      padding: '10px 15px',
+      backgroundColor: 'rgba(255, 255, 255, 0.95)'
+    }
+  });
+  
+  var title = ui.Label({
+    value: 'MapBiomas Agua Paraguay',
+    style: {
+      fontWeight: 'bold',
+      fontSize: '18px',
+      margin: '0 0 8px 0',
+      color: '#2E7D32'
+    }
+  });
+  legend.add(title);
+  
+  var subtitle = ui.Label({
+    value: 'Clasificación de Agua - ' + getMonthName(config.month) + ' ' + config.year,
+    style: {
+      fontSize: '12px',
+      margin: '0 0 10px 0',
+      color: '#555',
+      fontStyle: 'italic'
+    }
+  });
+  legend.add(subtitle);
+  
+  var separator = ui.Label({
+    value: '____________________',
+    style: {
+      margin: '0 0 8px 0',
+      color: '#ddd'
+    }
+  });
+  legend.add(separator);
+  
+  // Clases de clasificación
+  var classes = [
+    ['0000ff', 'C1 - Agua detectada', 'Agua superficial detectada con alta confianza'],
+    ['2fedff', 'C2 - Agua incluida (obs)', 'Agua incluida por algoritmos con observaciones'],
+    ['00aa00', 'C3 - Agua incluida (no obs)', 'Agua incluida por interpolación temporal'],
+    ['ffffff', 'C4 - No Agua', 'Superficies terrestres sin agua'],
+    ['000000', 'C5 - No observado', 'Píxeles sin datos válidos (nubes)'],
+    ['ff0000', 'C6 - Exclusión (obs)', 'Agua excluida por filtros con observaciones'],
+    ['ff60c7', 'C7 - Exclusión (no obs)', 'Agua excluida sin observaciones directas'],
+    ['02f4ff', 'C8 - Agua en sombra', 'Agua detectada en sombra topográfica'],
+    ['f4ff46', 'C9 - Agua en pendiente', 'Agua detectada en pendientes >20°']
+  ];
+  
+  classes.forEach(function(cls) {
+    var row = ui.Panel({
+      widgets: [
+        ui.Label({
+          style: {
+            backgroundColor: '#' + cls[0],
+            padding: '8px',
+            margin: '0 8px 0 0',
+            border: '1px solid #ccc'
+          }
+        }),
+        ui.Panel({
+          widgets: [
+            ui.Label({
+              value: cls[1],
+              style: {
+                fontWeight: 'bold',
+                fontSize: '11px',
+                margin: '0 0 2px 0'
+              }
+            }),
+            ui.Label({
+              value: cls[2],
+              style: {
+                fontSize: '9px',
+                color: '#666',
+                margin: '0'
+              }
+            })
+          ],
+          layout: ui.Panel.Layout.Flow('vertical'),
+          style: {margin: '0'}
+        })
+      ],
+      layout: ui.Panel.Layout.Flow('horizontal'),
+      style: {margin: '0 0 6px 0'}
+    });
+    legend.add(row);
+  });
+  
+  // Información adicional
+  var info = ui.Label({
+    value: 'Metodología: Surface Water Sub-pixel Classifier (SWSC)\nResolución: 30 metros | Fuente: Landsat 8/9',
+    style: {
+      fontSize: '9px',
+      color: '#888',
+      margin: '10px 0 0 0',
+      whiteSpace: 'pre'
+    }
+  });
+  legend.add(info);
+  
+  legendPanel = legend;
+
+  Map.add(legendPanel);
+  //print('✓ Leyenda creada');
+}
+
+function generateStatistics(water_collection, derived_products) {
+  var mosaic = water_collection.mosaic();
+  var band_name = 'w_' + config.month;
+  var region = auxiliary_layers.country_boundary;
+  
+  var monthly_stats = mosaic.select(band_name).reduceRegion({
+    reducer: ee.Reducer.frequencyHistogram(),
+    geometry: region,
+    scale: 1000,
+    maxPixels: 1e9
+  });
+  
+  print('Estadísticas mensuales (aproximadas):');
+  print('Mes:', config.month, 'Año:', config.year);
+  
+  if (derived_products.frequency) {
+    var freq_stats = derived_products.frequency.reduceRegion({
+      reducer: ee.Reducer.minMax().combine({
+        reducer2: ee.Reducer.mean(),
+        sharedInputs: true
+      }),
+      geometry: region,
+      scale: 1000,
+      maxPixels: 1e9
+    });
+    
+
+  }
+  
+  if (derived_products.annual) {
+    var area_water = derived_products.annual.multiply(ee.Image.pixelArea())
+      .reduceRegion({
+        reducer: ee.Reducer.sum(),
+        geometry: region,
+        scale: 30,
+        maxPixels: 1e9
+      });
+    
+    var area_km2 = ee.Number(area_water.get('water_annual')).divide(1e6);
+    //print('Área de agua anual (km²):', area_km2);
+  }
+}
+
+/**
+ * Función utilitaria para obtener nombre del mes
+ */
+function getMonthName(month) {
+  var months = [
+    'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
+    'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'
+  ];
+  return months[month - 1];
+}
+// ===================================================================
+// SELECTOR DE MES
+// ===================================================================
+
+var years = [];
+
+for (var y = 1985; y <= 2025; y++) {
+  years.push(String(y));
+}
+
+var monthSelectorPanel;
+var legendPanel;
+
+function createMonthSelector() {
+
+  monthSelectorPanel = ui.Panel({
+    style: {
+      position: 'top-left',
+      padding: '8px',
+      backgroundColor: 'rgba(255,255,255,0.95)'
+    }
+  });
+
+  // ------------------------------------------------
+  // TÍTULO
+  // ------------------------------------------------
+
+  monthSelectorPanel.add(
+    ui.Label({
+      value: 'MapBiomas Agua Paraguay',
+      style: {
+        fontWeight: 'bold',
+        fontSize: '14px'
+      }
+    })
+  );
+
+  // ------------------------------------------------
+  // SELECTOR DE AÑO
+  // ------------------------------------------------
+
+  var yearSelector = ui.Select({
+    items: years,
+    value: String(config.year),
+    placeholder: 'Seleccione un año'
+  });
+
+  yearSelector.onChange(function(selectedYear) {
+
+    config.year = parseInt(selectedYear, 10);
+
+    refreshMap();
+
+  });
+
+  monthSelectorPanel.add(yearSelector);
+
+  // ------------------------------------------------
+  // SELECTOR DE MES
+  // ------------------------------------------------
+
+  var monthSelector = ui.Select({
+    items: [
+      'Enero',
+      'Febrero',
+      'Marzo',
+      'Abril',
+      'Mayo',
+      'Junio',
+      'Julio',
+      'Agosto',
+      'Septiembre',
+      'Octubre',
+      'Noviembre',
+      'Diciembre'
+    ],
+    value: getMonthName(config.month),
+    placeholder: 'Seleccione un mes'
+  });
+
+  monthSelector.onChange(function(selectedMonth){
+
+    var monthMap = {
+      'Enero':1,
+      'Febrero':2,
+      'Marzo':3,
+      'Abril':4,
+      'Mayo':5,
+      'Junio':6,
+      'Julio':7,
+      'Agosto':8,
+      'Septiembre':9,
+      'Octubre':10,
+      'Noviembre':11,
+      'Diciembre':12
+    };
+
+    config.month = monthMap[selectedMonth];
+
+    refreshMap();
+  });
+
+  monthSelectorPanel.add(monthSelector);
+
+  Map.add(monthSelectorPanel);
+}
+
+function refreshMap(){
+
+  Map.layers().reset();
+
+  var water_collection = loadWaterCollection();
+
+  var landsat_mosaic = loadLandsatMosaic();
+
+  var derived_products =
+      generateDerivedProducts(water_collection);
+
+  addLayersToMap(
+      water_collection,
+      landsat_mosaic,
+      derived_products
+  );
+
+  createLegend();
+
+  
+
+  Map.centerObject(auxiliary_layers.country_boundary,6);
+}
+// === EJECUCIÓN PRINCIPAL ===
+function main() {
+
+  print('Configuración:');
+  print('- Año:', config.year);
+  print('- Mes:', config.month);
+  print('- Versión:', config.version);
+  print('- Total cartas:', config.cartas.length);
+
+  createMonthSelector();
+
+  refreshMap();
+}
+
+Map.setOptions('SATELLITE'); 
+Map.style().set('cursor', 'crosshair'); 
+
+
+// JRC
+var jrc_anual = ee.ImageCollection("JRC/GSW1_4/YearlyHistory")
+            .filter(ee.Filter.inList('year',[config.year]))
+
+var jrc_permanent = jrc_anual.first().select('waterClass').eq(3).selfMask()
+var jrc_seasonal = jrc_anual.first().select('waterClass').eq(2).selfMask()
+
+Map.addLayer(jrc_permanent.blend(jrc_seasonal),{palette: 'blue'},'jr seasonal + permanent',false)
+Map.addLayer(jrc_permanent/*.clip(pais)*/,{palette: 'blue'},'jrc_permanent',false)
+Map.addLayer(jrc_seasonal/*.clip(pais)*/,{palette: 'cyan'},'jrc_seasonal',false)
+
+
+
+
+
+main();

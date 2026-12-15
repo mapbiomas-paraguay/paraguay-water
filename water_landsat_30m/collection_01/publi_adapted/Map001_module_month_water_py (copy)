@@ -1,0 +1,1086 @@
+ 
+/**
+ * =============================================================================
+ * MAPBIOMAS AGUA PARAGUAY
+ * Collection 1
+ *
+ * Module: Landsat processing, SMA, and water membership estimation (SWSC)
+ *
+ * Description:
+ *   This module provides functions to:
+ *   1. Prepare Landsat Collection 2 Level-2 imagery.
+ *   2. Apply scale factors to reflectance bands.
+ *   3. Calculate spectral fractions using Spectral Mixture Analysis (SMA).
+ *   4. Apply a cloud mask using Cloud Score.
+ *   5. Calculate the water membership index using SWSC.
+ *   6. Generate monthly, annual, and temporal estimates.
+ *
+ * Sensors:
+ *   - Landsat 5 TM
+ *   - Landsat 7 ETM+
+ *   - Landsat 8 OLI
+ *   - Landsat 9 OLI-2
+ *
+ * Reference period:
+ *   1985–2025
+ *
+ * Platform:
+ *   Google Earth Engine
+ *
+ * Note:
+ *   The initial parameters included in this module correspond to the
+ *   reference values of the original code. They can be modified from
+ *   the main script through the exported configuration functions.
+ *
+ * =============================================================================
+ */
+
+
+/*******************************************************************************
+ * 1. GENERAL CONFIGURATION
+ ******************************************************************************/
+
+// Landsat Collection 2 Tier 1 Level 2 collections.
+var l5_col_2 = ee.ImageCollection('LANDSAT/LT05/C02/T1_L2');
+
+var l7_col_2 = ee.ImageCollection('LANDSAT/LE07/C02/T1_L2')
+  .filterDate('1995-01-01', '2012-12-31');
+
+var l8_col_2 = ee.ImageCollection('LANDSAT/LC08/C02/T1_L2');
+
+var l9_col_2 = ee.ImageCollection('LANDSAT/LC09/C02/T1_L2');
+
+
+// Product time period.
+var first_year = 1985;
+var last_year = 2025;
+
+
+/*******************************************************************************
+ * 2. CLASSIFIER PARAMETERS
+ ******************************************************************************/
+
+// Thresholds used by the SWSC algorithm.
+var shade_min = 85;
+var shade_max = 92;
+
+var gv_soil_min = 0;
+var gv_soil_max = 10;
+
+var cloud_desc_min = 21;
+var cloud_desc_max = 31;
+
+var cloud_asc_min = 2;
+var cloud_asc_max = 7;
+
+
+// Enable or disable linear adjustment of SMA fractions.
+var AplicarSMA = false;
+
+
+// Linear adjustment coefficients.
+// Format: [slope, intercept].
+var ecuacionLineal = {
+  shade: [0.8487, 14.947],
+  gv_soil: [1.1097, 0.1702],
+  cloud: [1.0093, 1.0273]
+};
+
+
+// Default temporal reducer.
+var reductor = 'median';
+
+
+/*******************************************************************************
+ * 3. CONFIGURATION FUNCTIONS
+ ******************************************************************************/
+
+/**
+ * Configures the SWSC classifier thresholds.
+ *
+ * @param {Object} Thresholds
+ *   shade_min
+ *   shade_max
+ *   gv_soil_min
+ *   gv_soil_max
+ *   cloud_desc_min
+ *   cloud_desc_max
+ *   cloud_asc_min
+ *   cloud_asc_max
+ */
+exports.setLimeares = function(Thresholds) {
+
+  shade_min = Thresholds.shade_min;
+  shade_max = Thresholds.shade_max;
+
+  gv_soil_min = Thresholds.gv_soil_min;
+  gv_soil_max = Thresholds.gv_soil_max;
+
+  cloud_desc_min = Thresholds.cloud_desc_min;
+  cloud_desc_max = Thresholds.cloud_desc_max;
+
+  cloud_asc_min = Thresholds.cloud_asc_min;
+  cloud_asc_max = Thresholds.cloud_asc_max;
+
+  print('SWSC thresholds configured:', Thresholds);
+};
+
+
+/**
+ * Configures the linear adjustment of SMA fractions.
+ *
+ * @param {Object} SMAParameters
+ *   Apply: enable or disable the adjustment.
+ *   shade: coefficients [slope, intercept].
+ *   gv_soil: coefficients [slope, intercept].
+ *   cloud: coefficients [slope, intercept].
+ */
+exports.setParametroSMA = function(SMAParameters) {
+
+  AplicarSMA = SMAParameters.Apply;
+
+  ecuacionLineal.shade = SMAParameters.shade;
+  ecuacionLineal.gv_soil = SMAParameters.gv_soil;
+  ecuacionLineal.cloud = SMAParameters.cloud;
+};
+
+
+/**
+ * Configures the temporal reduction method.
+ *
+ * Supported values:
+ *   - mean
+ *   - median
+ *   - min
+ *   - qualitymosaic
+ *
+ * Note:
+ *   qualitymosaic requires the images to contain a band named
+ *   "qualy".
+ *
+ * @param {String} Reducer
+ */
+exports.setParametroReducto = function(Reducer) {
+
+  reductor = Reducer;
+
+};
+
+
+/*******************************************************************************
+ * 4. BAND AND ENDMEMBER DEFINITIONS
+ ******************************************************************************/
+
+// Order of the spectral bands used by SMA.
+var bandnamed = [
+  'blue',
+  'green',
+  'red',
+  'nir',
+  'swir1',
+  'swir2'
+];
+
+
+// Spectral endmembers.
+// Fraction order:
+// GV, NPV, Soil y Cloud.
+var endmembers = [
+
+  [119.0, 475.0, 169.0, 6250.0, 2399.0, 675.0],   // GV
+
+  [1514.0, 1597.0, 1421.0, 3053.0, 7707.0, 1975.0], // NPV
+
+  [1799.0, 2479.0, 3158.0, 5437.0, 7707.0, 6646.0], // Soil
+
+  [4031.0, 8714.0, 7900.0, 8989.0, 7002.0, 6607.0]  // Cloud
+
+];
+
+var outBandNames = [
+  'gv',
+  'npv',
+  'soil',
+  'cloud'
+];
+
+
+/*******************************************************************************
+ * 5. REFLECTANCE PREPROCESSING
+ ******************************************************************************/
+
+/**
+ * Applies the Landsat Collection 2 Level-2 scale factors.
+ *
+ * Transformation:
+ *   Reflectance = DN * 0.0000275 - 0.2
+ *
+ * The values are then multiplied by 10,000 and converted
+ * to UInt16, according to the scale used by the SMA processing.
+ *
+ * @param {ee.Image} image
+ * @return {ee.Image}
+ */
+function applyScaleFactors(image) {
+
+  var opticalBands = image
+    .select('SR_B.')
+    .multiply(0.0000275)
+    .add(-0.2)
+    .multiply(10000);
+
+  return image
+    .addBands(opticalBands, null, true)
+    .toUint16();
+
+}
+
+
+/*******************************************************************************
+ * 6. SPECTRAL MIXTURE ANALYSIS (SMA)
+ ******************************************************************************/
+
+/**
+ * Calculates spectral fractions using SMA.
+ *
+ * Output fractions:
+ *   - gv: green vegetation.
+ *   - npv: non-photosynthetic vegetation.
+ *   - soil: suelo.
+ *   - cloud: clouds.
+ *   - shade: shade.
+ *
+ * @param {ee.Image} image
+ * @return {ee.Image}
+ */
+function sma(image) {
+
+  var fractions = ee.Image(image)
+    .select(bandnamed)
+    .unmix(endmembers)
+    .max(0)
+    .multiply(100)
+    .byte()
+    .rename(outBandNames);
+
+  // Calculate the shade fraction.
+  var summed = fractions.expression(
+    'b("gv") + b("npv") + b("soil")'
+  );
+
+  var shade = summed
+    .subtract(100)
+    .abs()
+    .byte()
+    .rename('shade');
+
+  fractions = fractions.addBands(shade);
+
+  return image.addBands(fractions);
+
+}
+
+
+/*******************************************************************************
+ * 7. CLOUD MASK: CLOUD SCORE
+ ******************************************************************************/
+
+/**
+ * Calculates a cloud indicator from spectral characteristics.
+ *
+ * The following are used:
+ *   - Blue-band reflectance.
+ *   - Sum of the visible bands.
+ *   - Sum of the infrared bands.
+ *   - NDSI index.
+ *
+ * Pixels satisfying the condition score < cloudThresh are retained.
+ *
+ * @param {ee.Image} image
+ * @return {ee.Image}
+ */
+function cloudScore(image) {
+
+  var rescale = function(obj) {
+
+    return obj.image
+      .subtract(obj.min)
+      .divide(ee.Number(obj.max).subtract(obj.min));
+
+  };
+
+  var cloudThresh = 10;
+
+  // Initial indicator.
+  var score = ee.Image(1.0);
+
+  // Blue band.
+  score = score.min(
+    rescale({
+      image: image.select(['blue']),
+      min: 1000,
+      max: 3000
+    })
+  );
+
+  // Visible bands.
+  score = score.min(
+    rescale({
+      image: image.expression(
+        "b('red') + b('green') + b('blue')"
+      ),
+      min: 2000,
+      max: 8000
+    })
+  );
+
+  // Infrared bands.
+  score = score.min(
+    rescale({
+      image: image.expression(
+        "b('nir') + b('swir1') + b('swir2')"
+      ),
+      min: 3000,
+      max: 10000
+    })
+  );
+
+  // NDSI index.
+  var ndsi = image.normalizedDifference([
+    'green',
+    'swir1'
+  ]);
+
+  score = score.min(
+    rescale({
+      image: ndsi,
+      min: 0.8000,
+      max: 0.6000
+    })
+  );
+
+  // Scale the indicator.
+  score = score
+    .multiply(10000)
+    .uint16();
+
+  // Retain pixels with a score below the threshold.
+  var cond = score.lt(cloudThresh);
+
+  return image.updateMask(cond);
+
+}
+
+
+/*******************************************************************************
+ * 8. SMA FRACTION ADJUSTMENT
+ ******************************************************************************/
+
+/**
+ * Calculates the variables used by the SWSC classifier.
+ *
+ * Variables:
+ *   - shade_e
+ *   - gv_soil_e
+ *   - cloud_e
+ *
+ * If AplicarSMA is enabled, the linear adjustment coefficients are applied.
+ * Otherwise, the original values are retained.
+ *
+ * @param {ee.Image} image
+ * @return {ee.Image}
+ */
+function sma_estimated(image) {
+
+  var gv_soil = image
+    .select('gv')
+    .addBands(image.select('soil'))
+    .reduce(ee.Reducer.sum());
+
+  var shade_e;
+  var gv_soil_e;
+  var cloud_e;
+
+  if (AplicarSMA) {
+
+    shade_e = image
+      .select('shade')
+      .multiply(ecuacionLineal.shade[0])
+      .add(ecuacionLineal.shade[1])
+      .rename('shade_e');
+
+    gv_soil_e = gv_soil
+      .multiply(ecuacionLineal.gv_soil[0])
+      .add(ecuacionLineal.gv_soil[1])
+      .rename('gv_soil_e');
+
+    cloud_e = image
+      .select('cloud')
+      .multiply(ecuacionLineal.cloud[0])
+      .add(ecuacionLineal.cloud[1])
+      .rename('cloud_e');
+
+  } else {
+
+    shade_e = image
+      .select('shade')
+      .rename('shade_e');
+
+    gv_soil_e = gv_soil
+      .rename('gv_soil_e');
+
+    cloud_e = image
+      .select('cloud')
+      .rename('cloud_e');
+
+  }
+
+  return image
+    .addBands(shade_e)
+    .addBands(gv_soil_e)
+    .addBands(cloud_e);
+
+}
+
+
+/*******************************************************************************
+ * 9. SWSC CLASSIFIER
+ ******************************************************************************/
+
+/**
+ * Calculates the water membership index.
+ *
+ * The index is built from three conditions:
+ *
+ *   1. Shade.
+ *   2. GV + Soil.
+ *   3. Cloud.
+ *
+ * Each condition is transformed using a linear function and constrained
+ * to the [0,1] interval.
+ *
+ * The Cloud condition is the minimum of the
+ * ascending and descending functions.
+ *
+ * The result is the mean of the three conditions.
+ *
+ * Pixels with a soil fraction >= 18 are assigned a value of 0.
+ *
+ * Note:
+ *   The result is a fuzzy membership index, not a
+ *   statistically calibrated probability.
+ *
+ * @param {ee.Image} image
+ * @return {ee.Image}
+ */
+function class_1_probs(image) {
+
+  // Linear functions for each variable.
+  var shade_Fit = ee.Dictionary(
+    ee.List([
+      [shade_min, 0],
+      [shade_max, 1]
+    ]).reduce(ee.Reducer.linearFit())
+  );
+
+  var gv_soil_Fit = ee.Dictionary(
+    ee.List([
+      [gv_soil_min, 1],
+      [gv_soil_max, 0]
+    ]).reduce(ee.Reducer.linearFit())
+  );
+
+  var cloud_asc_Fit = ee.Dictionary(
+    ee.List([
+      [cloud_asc_min, 0],
+      [cloud_asc_max, 1]
+    ]).reduce(ee.Reducer.linearFit())
+  );
+
+  var cloud_desc_Fit = ee.Dictionary(
+    ee.List([
+      [cloud_desc_min, 1],
+      [cloud_desc_max, 0]
+    ]).reduce(ee.Reducer.linearFit())
+  );
+
+
+  // Condition 1: Shade.
+  var cond_1 = image
+    .select('shade_e')
+    .multiply(shade_Fit.getNumber('scale'))
+    .add(shade_Fit.getNumber('offset'))
+    .clamp(0, 1);
+
+
+  // Condition 2: GV + Soil.
+  var cond_2 = image
+    .select('gv_soil_e')
+    .multiply(ee.Number(gv_soil_Fit.get('scale')))
+    .add(ee.Number(gv_soil_Fit.get('offset')))
+    .clamp(0, 1);
+
+
+  // Condition 3: Cloud.
+  // Use the minimum of the ascending and descending functions.
+  var cond_3 = image
+    .select('cloud_e')
+    .multiply(cloud_desc_Fit.getNumber('scale'))
+    .add(cloud_desc_Fit.getNumber('offset'))
+    .clamp(0, 1)
+    .addBands(
+      image
+        .select('cloud_e')
+        .multiply(cloud_asc_Fit.getNumber('scale'))
+        .add(cloud_asc_Fit.getNumber('offset'))
+        .clamp(0, 1)
+    )
+    .reduce(ee.Reducer.min());
+
+
+  // Water membership index.
+  var image_prob = cond_1
+    .addBands(cond_2)
+    .addBands(cond_3)
+    .reduce(ee.Reducer.mean())
+    .rename('prob');
+
+
+  // Exclude pixels with a soil fraction >= 18.
+  image_prob = image_prob.where(
+    image.select('soil').gte(18),
+    0
+  );
+
+  return image_prob;
+
+}
+
+
+/*******************************************************************************
+ * 10. IMAGE PROCESSING
+ ******************************************************************************/
+
+/**
+ * Applies SMA to a Landsat image.
+ *
+ * @param {ee.Image} image
+ * @return {ee.Image}
+ */
+function process_image(image) {
+
+  return sma(image);
+
+}
+
+
+/*******************************************************************************
+ * 11. LANDSAT COLLECTION PREPARATION
+ ******************************************************************************/
+
+/**
+ * Prepares a unified Landsat collection.
+ *
+ * Operations:
+ *   1. Select equivalent bands for each sensor.
+ *   2. Extend the time range by five years before and after the requested period.
+ *   3. Apply spatial filtering.
+ *   4. Apply scale factors.
+ *   5. Standardize band names.
+ *   6. Calculate SMA fractions.
+ *   7. Filter by scene cloud-cover percentage.
+ *   8. Apply Cloud Score.
+ *
+ * @param {ee.Geometry} geometry
+ *   Analysis geometry.
+ *
+ * @param {Number} cloud_cover
+ *   Maximum scene cloud-cover percentage.
+ *
+ * @param {Array} years
+ *   Processing years.
+ *
+ * @return {ee.ImageCollection}
+ */
+exports.get_Collection2 = function(geometry, cloud_cover, years) {
+
+  var bandnamed = [
+    'blue',
+    'green',
+    'red',
+    'nir',
+    'swir1',
+    'swir2'
+  ];
+
+  // Input bands for each sensor.
+  var bands_l5_2 = [
+    'SR_B1', 'SR_B2', 'SR_B3',
+    'SR_B4', 'SR_B5', 'SR_B7'
+  ];
+
+  var bands_l7_2 = [
+    'SR_B1', 'SR_B2', 'SR_B3',
+    'SR_B4', 'SR_B5', 'SR_B7'
+  ];
+
+  var bands_l8_2 = [
+    'SR_B2', 'SR_B3', 'SR_B4',
+    'SR_B5', 'SR_B6', 'SR_B7'
+  ];
+
+  var bands_l9_2 = [
+    'SR_B2', 'SR_B3', 'SR_B4',
+    'SR_B5', 'SR_B6', 'SR_B7'
+  ];
+
+
+  // Standardize band names.
+  var rename_bands = function(imgCol, input) {
+
+    return imgCol.select(input, bandnamed);
+
+  };
+
+
+  // Identify the minimum and maximum requested years.
+  var ymin = 2100;
+  var ymax = 1983;
+
+  years.forEach(function(y) {
+
+    ymin = (ymin > y) ? y : ymin;
+    ymax = (ymax < y) ? y : ymax;
+
+  });
+
+
+  print('Minimum requested year:', ymin);
+  print('Maximum requested year:', ymax);
+
+
+  // Extend the time range by five years.
+  var start_year = (ymin - 5) + '-01-01';
+  var end_year = (ymax + 5) + '-12-31';
+
+
+  // Select images by sensor and date.
+  var l5_col_2_sel = l5_col_2
+    .filterDate(start_year, end_year);
+
+  var l7_col_2_sel = l7_col_2
+    .filterDate(start_year, end_year);
+
+  var l8_col_2_sel = l8_col_2
+    .filterDate(start_year, end_year);
+
+  var l9_col_2_sel = l9_col_2
+    .filterDate(start_year, end_year);
+
+
+  // Apply spatial filtering and scale factors.
+  l5_col_2_sel = l5_col_2_sel
+    .filterBounds(geometry)
+    .map(applyScaleFactors);
+
+  l7_col_2_sel = l7_col_2_sel
+    .filterBounds(geometry)
+    .map(applyScaleFactors);
+
+  l8_col_2_sel = l8_col_2_sel
+    .filterBounds(geometry)
+    .map(applyScaleFactors);
+
+  l9_col_2_sel = l9_col_2_sel
+    .filterBounds(geometry)
+    .map(applyScaleFactors);
+
+
+  // Standardize bands and calculate SMA.
+  var l5_ready = rename_bands(
+    l5_col_2_sel,
+    bands_l5_2
+  ).map(process_image);
+
+  var l7_ready = rename_bands(
+    l7_col_2_sel,
+    bands_l7_2
+  ).map(process_image);
+
+  var l8_ready = rename_bands(
+    l8_col_2_sel,
+    bands_l8_2
+  ).map(process_image);
+
+  var l9_ready = rename_bands(
+    l9_col_2_sel,
+    bands_l9_2
+  ).map(process_image);
+
+
+  // Merge the Landsat sensors.
+  var processed_col = l5_ready
+    .merge(l7_ready)
+    .merge(l8_ready)
+    .merge(l9_ready)
+    .filter(ee.Filter.lte('CLOUD_COVER', cloud_cover))
+    .map(cloudScore);
+
+
+  return processed_col;
+
+};
+
+
+/*******************************************************************************
+ * 12. CSF INDEX CALCULATION
+ ******************************************************************************/
+
+/**
+ * Calculates the CSF index from the SMA fractions.
+ *
+ * @param {ee.Image} image
+ * @return {ee.Image}
+ */
+exports.csf = function(image) {
+
+  var CSF = image.expression(
+    '(shade - (gv + npv + soil)) / (shade + gv + npv + soil)',
+    {
+      gv: image.select('gv'),
+      npv: image.select('npv'),
+      soil: image.select('soil'),
+      shade: image.select('shade')
+    }
+  ).rename('csf');
+
+  return image.addBands(CSF);
+
+};
+
+
+/*******************************************************************************
+ * 13. TEMPORAL REDUCTION FUNCTION
+ ******************************************************************************/
+
+/**
+ * Apply the configured temporal reducer.
+ *
+ * @param {ee.ImageCollection} collection
+ * @return {ee.Image}
+ */
+function reduceCollection(collection) {
+
+  var result;
+
+  switch (reductor) {
+
+    case 'mean':
+      result = collection.mean();
+      break;
+
+    case 'median':
+      result = collection.median();
+      break;
+
+    case 'min':
+      result = collection.min();
+      break;
+
+    case 'qualitymosaic':
+      result = collection.qualityMosaic('qualy');
+      break;
+
+    default:
+      result = collection.median();
+
+  }
+
+  return result;
+
+}
+
+
+/*******************************************************************************
+ * 14. MONTHLY WATER MEMBERSHIP INDEX
+ ******************************************************************************/
+
+/**
+ * Calculates the monthly water membership index.
+ *
+ * Workflow:
+ *   1. Filter images for the requested month.
+ *   2. Calculate the adjusted SMA variables.
+ *   3. Calculate the SWSC index for each image.
+ *   4. Apply the configured temporal reducer.
+ *
+ * @param {Number} year
+ *   Processing year.
+ *
+ * @param {Number} moving_window
+ *   Processing month (1–12).
+ *
+ * @param {ee.ImageCollection} processed_col
+ *   Processed Landsat collection.
+ *
+ * @return {ee.Image}
+ */
+exports.p_img_month_func = function(year, moving_window, processed_col) {
+
+  var start = ee.Date.fromYMD(year, moving_window, 1);
+
+  var end = start.advance(1, 'month');
+
+
+  var imgs_prob = processed_col
+    .filterDate(start, end)
+    .map(sma_estimated)
+    .map(class_1_probs);
+
+
+  var prob_class_1 = reduceCollection(imgs_prob);
+
+  return prob_class_1.rename('p_water');
+
+};
+
+
+/*******************************************************************************
+ * 15. ANNUAL WATER MEMBERSHIP INDEX
+ ******************************************************************************/
+
+/**
+ * Calculates the annual water membership index.
+ *
+ * For each of the twelve months:
+ *   1. The corresponding Landsat images are filtered.
+ *   2. The SWSC index is calculated for each image.
+ *   3. The configured temporal reducer is applied.
+ *
+ * Finally, the mean of the twelve monthly results is calculated.
+ *
+ * @param {Number} year
+ *   Processing year.
+ *
+ * @param {ee.ImageCollection} processed_col
+ *   Processed Landsat collection.
+ *
+ * @return {ee.Image}
+ */
+
+exports.p_year_func = function (year, processed_col) {
+
+  var water_year_month = function (ano, mes, collection) {
+
+    var start = ee.Date.fromYMD(ano, mes, 1);
+    var end = start.advance(1, 'month');
+
+    var imgs_prob = collection
+      .filterDate(start, end)
+      .map(sma_estimated)
+      .map(class_1_probs);
+
+    var prob_class_1;
+
+    switch (reductor) {
+
+      case 'mean':
+        prob_class_1 = imgs_prob.mean();
+        break;
+
+      case 'median':
+        prob_class_1 = imgs_prob.median();
+        break;
+
+      case 'min':
+        prob_class_1 = imgs_prob.min();
+        break;
+
+      case 'qualitymosaic':
+        prob_class_1 = imgs_prob.qualityMosaic('qualy');
+        break;
+    }
+
+    return prob_class_1;
+  };
+
+  var annual_freq = water_year_month(year, 1, processed_col)
+    .addBands(water_year_month(year, 2, processed_col))
+    .addBands(water_year_month(year, 3, processed_col))
+    .addBands(water_year_month(year, 4, processed_col))
+    .addBands(water_year_month(year, 5, processed_col))
+    .addBands(water_year_month(year, 6, processed_col))
+    .addBands(water_year_month(year, 7, processed_col))
+    .addBands(water_year_month(year, 8, processed_col))
+    .addBands(water_year_month(year, 9, processed_col))
+    .addBands(water_year_month(year, 10, processed_col))
+    .addBands(water_year_month(year, 11, processed_col))
+    .addBands(water_year_month(year, 12, processed_col))
+    .reduce(ee.Reducer.mean());
+
+  return annual_freq.rename('p_year');
+
+};
+
+
+
+/*******************************************************************************
+ * 16. MOVING TEMPORAL WINDOW
+ ******************************************************************************/
+
+/**
+ * Calculates the temporal water membership index for the same calendar
+ * month, using a five-year window before and after the target year.
+ *
+ * For each year in the window:
+ *   1. Images corresponding to the same month are filtered.
+ *   2. The SWSC index is calculated for each image.
+ *   3. The monthly median is calculated.
+ *
+ * Finally, the mean of the annual results is calculated.
+ *
+ * The window is bounded by the period defined by first_year and last_year.
+ *
+ * @param {Number} year
+ *   Central reference year.
+ *
+ * @param {Number} moving_window
+ *   Calendar month (1–12).
+ *
+ * @param {ee.ImageCollection} processed_col
+ *   Processed Landsat collection.
+ *
+ * @return {ee.Image}
+ */
+
+exports.p_month_func = function (year, moving_window, processed_col) {
+
+  var water_year_month = function (ano, mes) {
+
+    var start = ee.Date.fromYMD(ano, mes, 1);
+    var end = start.advance(1, 'month');
+
+    var imgs_prob = processed_col
+      .filterDate(start, end)
+      .map(sma_estimated)
+      .map(class_1_probs);
+
+    var prob_class_1 = imgs_prob.median();
+
+    return prob_class_1;
+  };
+
+  var year_5 = ee.Number(year).subtract(5);
+  var year_4 = ee.Number(year).subtract(4);
+  var year_3 = ee.Number(year).subtract(3);
+  var year_2 = ee.Number(year).subtract(2);
+  var year_1 = ee.Number(year).subtract(1);
+
+  var year5 = ee.Number(year).add(5);
+  var year4 = ee.Number(year).add(4);
+  var year3 = ee.Number(year).add(3);
+  var year2 = ee.Number(year).add(2);
+  var year1 = ee.Number(year).add(1);
+
+  year5 = ee.Number(
+    ee.Algorithms.If(
+      year5.gte(last_year),
+      last_year,
+      year5
+    )
+  );
+
+  year4 = ee.Number(
+    ee.Algorithms.If(
+      year4.gte(last_year),
+      last_year,
+      year4
+    )
+  );
+
+  year3 = ee.Number(
+    ee.Algorithms.If(
+      year3.gte(last_year),
+      last_year,
+      year3
+    )
+  );
+
+  year2 = ee.Number(
+    ee.Algorithms.If(
+      year2.gte(last_year),
+      last_year,
+      year2
+    )
+  );
+
+  year1 = ee.Number(
+    ee.Algorithms.If(
+      year1.gte(last_year),
+      last_year,
+      year1
+    )
+  );
+
+  year_5 = ee.Number(
+    ee.Algorithms.If(
+      year_5.lte(first_year),
+      first_year,
+      year_5
+    )
+  );
+
+  year_4 = ee.Number(
+    ee.Algorithms.If(
+      year_4.lte(first_year),
+      first_year,
+      year_4
+    )
+  );
+
+  year_3 = ee.Number(
+    ee.Algorithms.If(
+      year_3.lte(first_year),
+      first_year,
+      year_3
+    )
+  );
+
+  year_2 = ee.Number(
+    ee.Algorithms.If(
+      year_2.lte(first_year),
+      first_year,
+      year_2
+    )
+  );
+
+  year_1 = ee.Number(
+    ee.Algorithms.If(
+      year_1.lte(first_year),
+      first_year,
+      year_1
+    )
+  );
+
+  var month_freq = water_year_month(year_5, moving_window)
+    .addBands(water_year_month(year_4, moving_window))
+    .addBands(water_year_month(year_3, moving_window))
+    .addBands(water_year_month(year_2, moving_window))
+    .addBands(water_year_month(year_1, moving_window))
+    .addBands(water_year_month(year, moving_window))
+    .addBands(water_year_month(year1, moving_window))
+    .addBands(water_year_month(year2, moving_window))
+    .addBands(water_year_month(year3, moving_window))
+    .addBands(water_year_month(year4, moving_window))
+    .addBands(water_year_month(year5, moving_window))
+    .reduce(ee.Reducer.mean());
+
+  return month_freq.rename('p_month');
+
+};
+
+
+
+/*******************************************************************************
+ * END OF MODULE
+ ******************************************************************************/

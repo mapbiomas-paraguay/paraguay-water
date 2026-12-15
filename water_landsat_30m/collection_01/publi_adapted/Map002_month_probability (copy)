@@ -1,0 +1,1040 @@
+ 
+/**
+ * =============================================================================
+ * MAPBIOMAS AGUA PARAGUAY
+ * COLLECTION 1
+ *
+ * Main monthly processing and classification script
+ *
+ * Description:
+ *   This script coordinates the processing of Landsat imagery and the
+ *   generation of the monthly water classification for Paraguay.
+ *
+ *   The workflow includes:
+ *     1. Parameter configuration.
+ *     2. Loading of auxiliary data.
+ *     3. Loading of the Landsat-SMA-SWSC module.
+ *     4. Preparation of Landsat collections.
+ *     5. Calculation of monthly, annual, and temporal indices.
+ *     6. Application of classification rules.
+ *     7. Generation of monthly images.
+ *     8. Spatial processing by map sheets.
+ *     9. Visualization of results and frequency statistics.
+ *
+ * Platform:
+ *   Google Earth Engine
+ *
+ * Resolution:
+ *   30 metros
+ *
+ * Product period:
+ *   1985–2025
+ *
+ * IMPORTANT:
+ *   The parameters in this file correspond to a processing configuration.
+ *   To reproduce the complete product, the appropriate years and map sheets
+ *   must be configured.
+ *
+ * =============================================================================
+ */
+
+
+/*******************************************************************************
+ * 1. PROCESSING CONFIGURATION
+ ******************************************************************************/
+
+var param = {
+
+  // Country identifier.
+  pais_name: 'Paraguay',
+
+  // Years to be processed.
+  // This value corresponds to the configuration in the original script.
+  years: [2000],
+
+  // Regional identifiers.
+  regionId: [0],
+
+  // Maximum scene cloud-cover percentage.
+  cloud_cover: 70,
+
+  // Export configuration.
+  // Disabled by default for code publication.
+  ExportAgua: false,
+
+  // Classification version.
+  version: 3,
+
+  // Map sheets to be processed.
+  cartas: [
+    'SE-20-Z',
+    'SE-21-Y',
+    'SF-20-X',
+    'SF-21-V',
+    'SF-20-Z',
+    'SF-21-Y',
+    'SF-21-Z',
+    'SG-20-X',
+    'SG-21-V',
+    'SG-21-X',
+    'SG-21-Y',
+    'SG-21-Z'
+  ],
+
+  // Thresholds for the SWSC classifier.
+  Limeares: {
+
+    shade_min: 78,
+    shade_max: 80,
+
+    gv_soil_min: 2,
+    gv_soil_max: 12,
+
+    cloud_desc_min: 14,
+    cloud_desc_max: 16,
+
+    cloud_asc_min: 0,
+    cloud_asc_max: 5
+
+  },
+
+  // Monthly classification parameters.
+  Clasif: {
+
+    // Thresholds for filling temporal gaps.
+    fill_gap_month: 0.5,
+    fill_gap_year: 0.5,
+
+    // Slope threshold used to select the
+    // water detection criterion.
+    slppost2_corte: 1,
+
+    // Detection thresholds based on slope.
+    p_img_month_gt: 0.67,
+    p_img_month_lte: 0.4,
+
+    // Slope threshold for identifying water on slopes.
+    slope_gte: 20
+
+  },
+
+  // Temporal reduction method.
+  // Options: mean, median, min, qualitymosaic.
+  reductorMosaico: 'median',
+
+  // SMA linear adjustment configuration.
+  ApplySMAe: {
+
+    Apply: false,
+
+    shade: [0.713, 27.990],
+
+    gv_soil: [0.696, 0.286],
+
+    cloud: [0.950, 0.483]
+
+  },
+
+  // Visualization palette.
+  Paleta: 'pal-2'
+
+};
+
+
+/*******************************************************************************
+ * 2. VISUALIZATION CONFIGURATION
+ ******************************************************************************/
+
+var vis = {
+
+  Map_addLayer: true,
+
+  // Monthly bands to be displayed.
+  listbandMonth: [
+    'w_10'
+  ]
+
+};
+
+
+/*******************************************************************************
+ * 3. CLASSIFICATION PALETTES
+ ******************************************************************************/
+
+var pal = {
+
+  'pal-1': [
+    '0000ff',
+    '009900',
+    '009900',
+    'ffffff',
+    '000000',
+    'ff0000',
+    'ff0000',
+    'c6c6c6',
+    'ffff00'
+  ],
+
+  'pal-2': [
+    '0000ff',
+    '009900',
+    '5af100',
+    'ffffff',
+    '000000',
+    'ff0000',
+    'ff60c7',
+    'c6c6c6',
+    'ffff00'
+  ]
+
+};
+
+var vis_detec = pal[param.Paleta];
+
+
+/*******************************************************************************
+ * 4. AUXILIARY DATA
+ ******************************************************************************/
+
+// Political boundaries of Paraguay.
+var lim_pais = ee.FeatureCollection(
+  'projects/mapbiomas-paraguay/assets/WATER/AUXILIARY_DATA/POLITICAL_LEVEL_2'
+);
+
+
+// Reference geometry of Paraguayan territory.
+var region = ee.FeatureCollection(
+  'projects/mapbiomas-paraguay/assets/WATER/AUXILIARY_DATA/geometria_limite_py'
+);
+
+
+// Processing grids.
+var grids = ee.FeatureCollection(
+  'projects/mapbiomas-paraguay/assets/WATER/AUXILIARY_DATA/VECTOR/biggrids-' +
+  param.pais_name.toLowerCase()
+);
+
+
+// Auxiliary slope image.
+var slppost2 = ee.Image(
+  'projects/mapbiomas-paraguay/assets/WATER/AUXILIARY_DATA/RASTER/slppost2_30_v3'
+);
+
+
+// Auxiliary shadow mask.
+var shademask2_v3 = ee.Image(
+  'projects/mapbiomas-paraguay/assets/WATER/AUXILIARY_DATA/RASTER/shademask2_v3'
+);
+
+
+// SRTM Digital Elevation Model.
+var Terrain = ee.Image('USGS/SRTMGL1_003');
+
+
+// Slope derived from SRTM.
+var slope = ee.Terrain.slope(Terrain);
+
+
+// Center the map on Paraguay.
+Map.centerObject(lim_pais, 7);
+
+
+/*******************************************************************************
+ * 5. LOADING THE LANDSAT PROCESSING MODULE
+ ******************************************************************************/
+
+/**
+ * The module contains the following functions:
+ *   - Preparation of Landsat collections.
+ *   - SMA calculation.
+ *   - SWSC calculation.
+ *   - Monthly, annual, and temporal estimates.
+ *
+ * IMPORTANT:
+ *   The following path points to the Google Earth Engine repository
+ *   used in the original code.
+ *
+ *   To publish the project, an equivalent version of the module must be made
+ *   available in an accessible GEE repository.
+ *
+ *   GitHub and Earth Engine module repositories are different mechanisms:
+ *   a GitHub link cannot directly replace require().
+ */
+
+var modules = require(
+  'users/atodopulmongis04/mapbiomas_agua_py_atp:Publi/Map001_module_month_water_py'
+);
+
+
+// Configure the SWSC thresholds.
+modules.setLimeares(param.Limeares);
+
+
+// Configure the SMA adjustment.
+modules.setParametroSMA(param.ApplySMAe);
+
+
+// Configure the temporal reducer.
+modules.setParametroReducto(param.reductorMosaico);
+
+
+// Module functions.
+var get_Collection = modules.get_Collection2;
+
+var p_img_month_func = modules.p_img_month_func;
+
+var p_year_func = modules.p_year_func;
+
+var p_month_func = modules.p_month_func;
+
+
+/*******************************************************************************
+ * 6. LANDSAT COLLECTION PREPARATION
+ ******************************************************************************/
+
+/**
+ * Retrieves the processed Landsat collection for the requested period.
+ *
+ * Parameters:
+ *   region       Processing geometry.
+ *   cloud_cover  Maximum cloud-cover percentage.
+ *   years        Requested years.
+ *
+ * The collection includes the temporal margin used by the module
+ * for temporal window calculations.
+ */
+
+var Collection = get_Collection(
+  region,
+  param.cloud_cover,
+  param.years
+);
+
+// print('Processed Landsat collection:', Collection);
+
+
+/*******************************************************************************
+ * 7. MONTHLY CLASSIFICATION FUNCTION
+ ******************************************************************************/
+
+/**
+ * Generates the monthly water classification.
+ *
+ * Inputs:
+ *   year           Processing year.
+ *   moving_window  Processing month (1–12).
+ *   collection     Processed Landsat collection.
+ *
+ * Resulting classes:
+ *
+ *   1. Detected water.
+ *   2. Included water with observation.
+ *   3. Included water without observation.
+ *   4. Non-water.
+ *   5. Not observed.
+ *   6. Exclusion with observation.
+ *   7. Exclusion without observation.
+ *   8. Water in shadow.
+ *   9. Water on slopes.
+ *
+ * The function uses:
+ *   - p_water: monthly water membership index.
+ *   - p_year: annual water membership index.
+ *   - p_month: temporal index for the same calendar month.
+ */
+
+var water_y_m_func = function(year, moving_window, collection) {
+
+  // Monthly index.
+  var p_img_month = p_img_month_func(
+    year,
+    moving_window,
+    collection
+  );
+
+
+  // Annual index.
+  var p_year = p_year_func(
+    year,
+    collection
+  );
+
+
+  // Temporal index for the same calendar month.
+  var p_month = p_month_func(
+    year,
+    moving_window,
+    collection
+  );
+
+
+  /*****************************************************************************
+   * 7.1. TEMPORAL GAP FILLING
+   ****************************************************************************/
+
+  // Pixels that simultaneously meet the monthly and annual thresholds
+  // are identified.
+  var fill_gap = p_month
+    .gte(param.Clasif.fill_gap_month)
+    .and(
+      p_year.gte(param.Clasif.fill_gap_year)
+    )
+    .selfMask();
+
+
+  /*****************************************************************************
+   * 7.2. MONTHLY WATER DETECTION
+   ****************************************************************************/
+
+  // Differentiated detection based on the slppost2 value.
+  var detec = ee.Image(0)
+
+    .where(
+      slppost2.gt(param.Clasif.slppost2_corte)
+        .and(
+          p_img_month.gte(param.Clasif.p_img_month_gt)
+        ),
+      1
+    )
+
+    .where(
+      slppost2.lte(param.Clasif.slppost2_corte)
+        .and(
+          p_img_month.gte(param.Clasif.p_img_month_lte)
+        ),
+      1
+    );
+
+
+  // Check for availability of the probability band.
+  var deteccao = ee.Algorithms.If(
+
+    p_img_month.bandNames().length().eq(1),
+
+    detec,
+
+    ee.Image(0)
+      .rename('p_water')
+      .selfMask()
+
+  );
+
+  deteccao = ee.Image(deteccao);
+
+
+  /*****************************************************************************
+   * 7.3. IDENTIFICATION OF EXCLUSIONS
+   ****************************************************************************/
+
+  // Pixels whose annual index is below 0.35.
+  var remv = p_year
+    .lt(0.35)
+    .selfMask();
+
+
+  /*****************************************************************************
+   * 7.4. INITIAL CLASS ASSIGNMENT
+   ****************************************************************************/
+
+  // Class 3: included water without observation.
+  var gap = fill_gap
+    .mask(
+      deteccao.unmask(0).eq(0)
+    )
+    .selfMask()
+    .multiply(3);
+
+
+  // Class 5: pixels with no observation.
+  var no_data = deteccao
+    .add(1)
+    .unmask()
+    .eq(0)
+    .selfMask();
+
+
+  // Class 7: exclusion without observation.
+  var water = no_data
+    .multiply(5)
+    .blend(deteccao)
+    .blend(gap)
+    .blend(remv.multiply(7));
+
+
+  /*****************************************************************************
+   * 7.5. DIFFERENTIATION BASED ON OBSERVATION AVAILABILITY
+   ****************************************************************************/
+
+  // Pixels initially classified as zero are assigned to class 4: non-water.
+  water = water.where(
+    water.eq(0),
+    4
+  );
+
+
+  // Monthly composite used to identify the availability
+  // of Landsat observations.
+  var month = moving_window;
+
+  var start = ee.Date.fromYMD(year, month, 1);
+
+  var end = start.advance(1, 'month');
+
+  var col = Collection
+    .filterDate(start, end)
+    .median();
+
+
+  // Class 2: included water with observation.
+  water = ee.Algorithms.If(
+
+    col.bandNames().length().gt(0),
+
+    water.where(
+      col.select(0).and(water.eq(3)),
+      2
+    ),
+
+    water
+
+  );
+
+  water = ee.Image(water);
+
+
+  // Class 6: exclusion with observation.
+  water = ee.Algorithms.If(
+
+    col.bandNames().length().gt(0),
+
+    water.where(
+      col.select(0).and(water.eq(7)),
+      6
+    ),
+
+    water
+
+  );
+
+  water = ee.Image(water);
+
+
+  /*****************************************************************************
+   * 7.6. IDENTIFICATION OF WATER IN SHADOW AND ON SLOPES
+   ****************************************************************************/
+
+  // Class 8: water in shadow.
+  water = water.where(
+
+    water.eq(1)
+      .or(water.eq(2))
+      .or(water.eq(3))
+      .and(shademask2_v3.eq(1)),
+
+    8
+
+  );
+
+
+  // Class 9: water on slopes.
+  // This assignment is performed after class 8.
+  water = water.where(
+
+    water.eq(1)
+      .or(water.eq(2))
+      .or(water.eq(3))
+      .and(slope.gte(param.Clasif.slope_gte)),
+
+    9
+
+  );
+
+
+  return water;
+
+};
+
+
+/*******************************************************************************
+ * 8. PROCESSING BY YEAR AND MAP SHEET
+ ******************************************************************************/
+
+// Classification results collection.
+var image_ress = ee.ImageCollection([]);
+
+
+// Process each requested year.
+param.years.forEach(function(year) {
+
+  print('Processing year:', year);
+
+
+  /*****************************************************************************
+   * 8.1. GENERATION OF THE TWELVE MONTHLY BANDS
+   ****************************************************************************/
+
+  var water_y = water_y_m_func(
+    year, 1, Collection
+  ).rename('w_1')
+
+  .addBands(
+    water_y_m_func(year, 2, Collection).rename('w_2')
+  )
+
+  .addBands(
+    water_y_m_func(year, 3, Collection).rename('w_3')
+  )
+
+  .addBands(
+    water_y_m_func(year, 4, Collection).rename('w_4')
+  )
+
+  .addBands(
+    water_y_m_func(year, 5, Collection).rename('w_5')
+  )
+
+  .addBands(
+    water_y_m_func(year, 6, Collection).rename('w_6')
+  )
+
+  .addBands(
+    water_y_m_func(year, 7, Collection).rename('w_7')
+  )
+
+  .addBands(
+    water_y_m_func(year, 8, Collection).rename('w_8')
+  )
+
+  .addBands(
+    water_y_m_func(year, 9, Collection).rename('w_9')
+  )
+
+  .addBands(
+    water_y_m_func(year, 10, Collection).rename('w_10')
+  )
+
+  .addBands(
+    water_y_m_func(year, 11, Collection).rename('w_11')
+  )
+
+  .addBands(
+    water_y_m_func(year, 12, Collection).rename('w_12')
+  );
+
+
+  /*****************************************************************************
+   * 8.2. SPATIAL PROCESSING BY MAP SHEET
+   ****************************************************************************/
+
+  param.cartas.forEach(function(grid_name) {
+
+    // Select the map sheet.
+    var grid = grids.filter(
+      ee.Filter.eq('grid_name', grid_name)
+    );
+
+
+    // Clip the classification to the map sheet.
+    var image = water_y
+      .clip(grid)
+      .selfMask();
+
+
+    // Image metadata.
+    image = image
+
+      .set('year', year)
+
+      .set('region', param.regionId)
+
+      .set('version', param.version)
+
+      .set('grid_name', grid_name)
+
+      .set('pais', param.pais_name);
+
+
+    // Add the result to the collection.
+    image_ress = image_ress.merge(
+      ee.ImageCollection([image])
+    );
+
+
+    /***************************************************************************
+     * 8.3. EXPORTING RESULTS
+     **************************************************************************/
+
+    if (param.ExportAgua) {
+
+      Export.image.toAsset({
+
+        image: image.byte(),
+
+        description:
+          'water-' + year + '-' + grid_name + '-' + param.version,
+
+        // Export path from the original script.
+        // Review and modify before enabling export.
+        assetId:
+          'projects/mapbiomas-paraguay/assets/WATER/' +
+          'COLLECTION-1/00-BETA/classification_test/' +
+          'geolim-' + year + '-' + grid_name + '-' + param.version,
+
+        region: region.first().geometry().bounds(),
+
+        scale: 30,
+
+        pyramidingPolicy: {
+          '.default': 'mode'
+        },
+
+        maxPixels: 1e13
+
+      });
+
+    }
+
+  });
+
+
+  /*****************************************************************************
+   * 8.4. MOSAIC AND CLASSIFICATION VISUALIZATION
+   ****************************************************************************/
+
+  if (vis.Map_addLayer) {
+
+    vis.listbandMonth.forEach(function(bandMonth) {
+
+      var month = parseInt(
+        bandMonth.split('_')[1]
+      );
+
+      var start = ee.Date.fromYMD(year, month, 1);
+
+      var end = start.advance(1, 'month');
+
+
+      // Monthly Landsat mosaic.
+      var monthly_mosaic = Collection
+        .filterBounds(region)
+        .filterDate(start, end)
+        .median();
+
+
+      Map.addLayer(
+
+        monthly_mosaic,
+
+        {
+          bands: ['swir1', 'nir', 'red'],
+          gain: [0.08, 0.06, 0.2]
+        },
+
+        'mosaic-' + month + '-' + year,
+
+        false
+
+      );
+
+
+      // Monthly classification.
+      var img2 = image_ress.filter(
+        ee.Filter.eq('year', year)
+      );
+
+
+      Map.addLayer(
+
+        img2.select(bandMonth),
+
+        {
+          min: 1,
+          max: 9,
+          palette: vis_detec
+        },
+
+        'classification-' + bandMonth + '-' + year,
+
+        false
+
+      );
+
+    });
+
+  }
+
+
+  /*****************************************************************************
+   * 8.5. AUXILIARY LAYERS
+   ****************************************************************************/
+
+  Map.addLayer(
+    grids,
+    {},
+    'Cartas de procesamiento',
+    false
+  );
+
+  Map.addLayer(
+    slope.gte(25).selfMask(),
+    {palette: 'black'},
+    'slope > 25',
+    false
+  );
+
+  Map.addLayer(
+    slope.gte(20).selfMask(),
+    {palette: 'black'},
+    'slope > 20',
+    false
+  );
+
+  Map.addLayer(
+    shademask2_v3.selfMask(),
+    {palette: 'aeaeae'},
+    'shademask2_v3',
+    false
+  );
+
+  Map.addLayer(
+    slppost2,
+    {
+      min: 0,
+      max: 100,
+      palette: [
+        '0617ff',
+        '108fff',
+        '16fff6',
+        '14ff33',
+        'cdff12',
+        'f9ff0c',
+        'ffc416',
+        'ff0000'
+      ]
+    },
+    'slppost2',
+    false
+  );
+
+  Map.addLayer(
+    lim_pais,
+    {},
+    'Límite del país',
+    false
+  );
+
+  Map.addLayer(
+    region,
+    {},
+    'Región de procesamiento',
+    false
+  );
+
+
+  /*****************************************************************************
+   * 8.6. ANNUAL WATER FREQUENCY
+   ****************************************************************************/
+
+  // Spatial mosaic of the year's results.
+  var image_all = image_ress
+    .filter(ee.Filter.eq('year', year))
+    .mosaic();
+
+
+  // Frequency of occurrence of water classes (1, 2, and 3).
+  var img_input_freq = image_all
+    .gte(1)
+    .and(image_all.lte(3))
+    .selfMask()
+    .reduce(ee.Reducer.sum());
+
+
+  // Frequency mask: water presence in at least six months.
+  var img_input = img_input_freq
+    .gte(6)
+    .selfMask();
+
+
+  var colorRamp = [
+    'ffffff',
+    '02ffe8',
+    '0066cc',
+    '000066'
+  ];
+
+
+  if (vis.Map_addLayer) {
+
+    Map.addLayer(
+
+      img_input_freq,
+
+      {
+        palette: colorRamp,
+        min: 0,
+        max: 12
+      },
+
+      'freq-' + year,
+
+      true
+
+    );
+
+
+    Map.addLayer(
+
+      img_input,
+
+      {
+        palette: 'blue'
+      },
+
+      'annual-' + year,
+
+      true
+
+    );
+
+  }
+
+});
+
+
+/*******************************************************************************
+ * 9. CLASSIFICATION LEGEND
+ ******************************************************************************/
+
+if (vis.Map_addLayer) {
+
+  var legend = ui.Panel({
+
+    style: {
+      position: 'bottom-left',
+      padding: '8px 15px'
+    }
+
+  });
+
+
+  var legendTitle = ui.Label({
+
+    value: 'Leyenda',
+
+    style: {
+      fontWeight: 'bold',
+      fontSize: '16px',
+      margin: '0 0 4px 0',
+      padding: '0'
+    }
+
+  });
+
+
+  legend.add(legendTitle);
+
+
+  var texinfo = ui.Label({
+
+    value: 'Clasificación de agua',
+
+    style: {
+      fontSize: '10px',
+      margin: '0 0 4px 0',
+      padding: '0'
+    }
+
+  });
+
+
+  legend.add(texinfo);
+
+
+  // Build each legend item.
+  var makeRow = function(color, name) {
+
+    var colorBox = ui.Label({
+
+      style: {
+        backgroundColor: '#' + color,
+        padding: '8px',
+        margin: '0 0 4px 0'
+      }
+
+    });
+
+
+    var description = ui.Label({
+
+      value: name,
+
+      style: {
+        margin: '0 0 4px 6px'
+      }
+
+    });
+
+
+    return ui.Panel({
+
+      widgets: [
+        colorBox,
+        description
+      ],
+
+      layout: ui.Panel.Layout.Flow('horizontal')
+
+    });
+
+  };
+
+
+  // Correspondence between classes and colors.
+  var Elemento = [
+
+    [vis_detec[0], 'C1 - Agua detectada'],
+
+    [vis_detec[1], 'C2 - Agua incluida con observación'],
+
+    [vis_detec[2], 'C3 - Agua incluida sin observación'],
+
+    [vis_detec[3], 'C4 - No agua'],
+
+    [vis_detec[4], 'C5 - No observado'],
+
+    [vis_detec[5], 'C6 - Exclusión con observación'],
+
+    [vis_detec[6], 'C7 - Exclusión sin observación'],
+
+    [vis_detec[7], 'C8 - Agua en sombra'],
+
+    [vis_detec[8], 'C9 - Agua en pendiente']
+
+  ];
+
+
+  Elemento.forEach(function(ele) {
+
+    legend.add(
+      makeRow(ele[0], ele[1])
+    );
+
+  });
+
+
+  Map.add(legend);
+
+}
+
+
+/*******************************************************************************
+ * 10. COMPLETION
+ ******************************************************************************/
+
+print('MapBiomas Agua Paraguay processing completed.');
+
+print('Years processed:', param.years);
+
+print('Map sheets processed:', param.cartas);
+
+print('Results collection:', image_ress);

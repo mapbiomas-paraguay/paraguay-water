@@ -1,0 +1,147 @@
+ 
+/**
+ * Export SLPPOST (valley-ridge relative elevation) for Paraguay.
+ *
+ * MapBiomas Agua — Paraguay, Collection 01.
+ *
+ * Calculates the relative topographic position of each pixel
+ * between the local minimum elevation (valley) and maximum
+ * elevation (ridge), using a square neighborhood kernel.
+ *
+ * Output values range from 0 to 100.
+ *
+ * Input DEM: SRTM 30 m
+ * Kernel radius: 30 pixels
+ * Territory buffer: 60 meters
+ *
+ * Output:
+ * projects/mapbiomas-paraguay/assets/WATER/AUXILIARY_DATA/RASTER/
+ * slppost2_30_v3
+ */
+
+// ============================================================
+// 1. CONFIGURATION
+// ============================================================
+
+var CONFIG = {
+  country: 'Paraguay',
+
+  territoryAsset:
+    'projects/mapbiomas-paraguay/assets/WATER/AUXILIARY_DATA/Territories/PY_LEVEL_1',
+
+  demAsset: 'USGS/SRTMGL1_003',
+
+  territoryBuffer: 60,
+  kernelPixels: 30,
+
+  outputAsset:
+    'projects/mapbiomas-paraguay/assets/WATER/AUXILIARY_DATA/RASTER/slppost2_30_v3',
+
+  exportDescription: 'slppost2_30_v3',
+  scale: 30,
+
+  previewOnMap: true,
+  runExport: false
+};
+
+// ============================================================
+// 2. TERRITORY AND ANALYSIS REGION
+// ============================================================
+
+var territory = ee.FeatureCollection(CONFIG.territoryAsset);
+
+var geometry = territory
+  .geometry()
+  .buffer(CONFIG.territoryBuffer);
+
+var geometryRaster = ee.Image()
+  .paint(geometry, 1);
+
+// ============================================================
+// 3. DIGITAL ELEVATION MODEL
+// ============================================================
+
+var dem = ee.Image(CONFIG.demAsset)
+  .mask(geometryRaster)
+  .selfMask();
+
+// ============================================================
+// 4. LOCAL ELEVATION STATISTICS
+// ============================================================
+
+var kernel = ee.Kernel.square(CONFIG.kernelPixels);
+
+var valleyElevation = dem.reduceNeighborhood({
+  reducer: ee.Reducer.min(),
+  kernel: kernel
+});
+
+var ridgeElevation = dem.reduceNeighborhood({
+  reducer: ee.Reducer.max(),
+  kernel: kernel
+});
+
+// ============================================================
+// 5. SLPPOST CALCULATION
+// ============================================================
+
+var elevationAboveValley = dem.subtract(valleyElevation);
+
+var localElevationRange = ridgeElevation.subtract(valleyElevation);
+
+var slppost = elevationAboveValley
+  .divide(localElevationRange)
+  .multiply(100)
+  .add(0.5);
+
+var slppostImage = slppost
+  .byte()
+  .rename('slppost');
+
+// ============================================================
+// 6. VISUALIZATION
+// ============================================================
+
+var visualization = {
+  min: 0,
+  max: 100,
+  palette: [
+    '#00007F',
+    '#0000FF',
+    '#007FFF',
+    '#00FFFF',
+    '#7FFF7F',
+    '#FFFF00',
+    '#FF7F00',
+    '#FF0000',
+    '#7F0000'
+  ]
+};
+
+if (CONFIG.previewOnMap) {
+  Map.addLayer(
+    slppostImage,
+    visualization,
+    'SLPPOST - Paraguay'
+  );
+
+  Map.centerObject(territory, 6);
+}
+
+// ============================================================
+// 7. EXPORT TO GOOGLE EARTH ENGINE ASSET
+// ============================================================
+
+if (CONFIG.runExport) {
+  Export.image.toAsset({
+    image: slppostImage.toInt8(),
+    description: CONFIG.exportDescription,
+    assetId: CONFIG.outputAsset,
+    scale: CONFIG.scale,
+    pyramidingPolicy: {
+      '.default': 'mode'
+    },
+    maxPixels: 1e13,
+    region: geometry.bounds()
+  });
+}

@@ -1,0 +1,603 @@
+/**** Start of imports. If edited, may not auto-convert in the playground. ****/
+var geometry = /* color: #d63000 */ee.Geometry.MultiPoint(
+        [[-68.47136682473015, -14.52536763148753],
+         [-67.41667932473015, -16.030243357542375],
+         [-65.83464807473015, -16.89418277328336]]);
+/***** End of imports. If edited, may not auto-convert in the playground. *****/
+ 
+/**
+ * =============================================================================
+ * MAPBIOMAS AGUA PARAGUAY
+ * COLLECTION 1
+ *
+ * Module: Water body vectorization and statistics generation
+ *
+ * Description:
+ *   This script integrates the monthly water classifications for each year,
+ *   calculates the frequency of water occurrence, vectorizes areas with
+ *   water presence, and generates statistical attributes for each polygon.
+ *
+ * Processing workflow:
+ *   1. Load monthly classifications.
+ *   2. Spatial integration of map sheets.
+ *   3. Identify pixels classified as water.
+ *   4. Calculate annual frequency.
+ *   5. Divide processing using subgrids.
+ *   6. Vectorize areas with water presence.
+ *   7. Calculate mean frequency and mean slope.
+ *   8. Export vector features.
+ *
+ * Platform:
+ *   Google Earth Engine
+ *
+ * Resolution:
+ *   30 metros
+ *
+ * =============================================================================
+ */
+
+
+/*******************************************************************************
+ * 1. CONFIGURACIÓN GENERAL
+ ******************************************************************************/
+
+// Years to be processed.
+var years = ee.List.sequence(2020, 2025).getInfo();
+
+
+// Output version.
+// Update when regions or input data change.
+var versionOut = 1;
+
+
+// Country.
+var paisName = 'Paraguay';
+
+
+// Reference region.
+// 1 - Andes
+// 2 - Amazonía baja
+// The value from the original script is retained.
+var region_id = 1;
+
+
+// Monthly band used to display the classification.
+var vis_month = 'w_7';
+
+
+// Input asset: monthly classification collection.
+var inputAsset =
+  'projects/mapbiomas-paraguay/assets/WATER/COLLECTION-1/01-RESULT/clasificacion-02';
+
+
+// Enable or disable exports.
+var EXPORT_ASSETS = false;
+
+
+// Output folder for vector data.
+var outputAssetFolder =
+  'projects/mapbiomas-paraguay/assets/WATER/COLLECTION-1/01-RESULT/POSTPROCESSING/01-VECT-02';
+
+
+// Processing spatial resolution.
+var scale = 30;
+
+
+// Maximum number of pixels allowed.
+var maxPixels = 1e13;
+
+
+/*******************************************************************************
+ * 2. CARTAS QUE SERÁN PROCESADAS
+ ******************************************************************************/
+
+var grid_names = [
+
+  'SE-20-Z',
+  'SE-21-Y',
+  'SF-20-X',
+  'SF-21-V',
+  'SF-20-Z',
+  'SF-21-Y',
+  'SF-21-Z',
+  'SG-20-X',
+  'SG-21-V',
+  'SG-21-X',
+  'SG-21-Y',
+  'SG-21-Z'
+
+];
+
+
+/*******************************************************************************
+ * 3. DATOS AUXILIARES
+ ******************************************************************************/
+
+// Political boundaries of Paraguay.
+var pais = ee.FeatureCollection(
+  'projects/mapbiomas-paraguay/assets/WATER/AUXILIARY_DATA/POLITICAL_LEVEL_2'
+);
+
+
+// Territorial mask for visualization.
+var maskPais = ee.Image(1).clip(pais);
+
+
+// Processing grids.
+var grids = ee.FeatureCollection(
+  'projects/mapbiomas-paraguay/assets/WATER/AUXILIARY_DATA/VECTOR/biggrids-paraguay'
+);
+
+
+// Subgrids used to divide the vectorization process.
+var subgrids = ee.FeatureCollection(
+  'projects/mapbiomas-raisg/PRODUCTOS/AGUA/DATOS_AUXILIARES/TEMP/sub_grid_0_25_america_sul'
+).filterBounds(pais);
+
+
+// SRTM Digital Elevation Model.
+var srtm = ee.Image('USGS/SRTMGL1_003');
+
+
+// Slope derived from SRTM.
+var slopes = ee.Terrain.slope(srtm);
+
+
+// Display auxiliary data.
+Map.centerObject(pais, 7);
+
+Map.addLayer(
+  grids,
+  {},
+  'Grillas de procesamiento',
+  false
+);
+
+Map.addLayer(
+  maskPais,
+  {},
+  'Máscara territorial',
+  false
+);
+
+Map.addLayer(
+  subgrids,
+  {},
+  'Subgrillas',
+  false
+);
+
+Map.addLayer(
+  pais,
+  {},
+  'Límite de ' + paisName,
+  false
+);
+
+
+/*******************************************************************************
+ * 4. CLASSIFICATION PALETTE
+ ******************************************************************************/
+
+var palette = [
+  '0000ff',
+  '009900',
+  '5af100',
+  'ffffff',
+  '000000',
+  'ff0000',
+  'ff60c7',
+  'c6c6c6',
+  'ffff00'
+];
+
+
+/*******************************************************************************
+ * 5. LOADING AND INTEGRATION OF CLASSIFICATIONS
+ ******************************************************************************/
+
+/**
+ * Loads the monthly classifications corresponding to a given year.
+ *
+ * The collection is filtered by the year attribute and spatially integrated
+ * using mosaic().
+ *
+ * @param {Number} year
+ * @return {ee.Image}
+ */
+function getAnnualClassification(year) {
+
+  var collection = ee.ImageCollection(inputAsset)
+    .filter(ee.Filter.eq('year', year));
+
+  return collection
+    .mosaic()
+    .selfMask();
+
+}
+
+
+/*******************************************************************************
+ * 6. ANNUAL FREQUENCY CALCULATION
+ ******************************************************************************/
+
+/**
+ * Identifies water classes and calculates their annual frequency.
+ *
+ * The following classes are considered water:
+ *   1 - Detected water.
+ *   2 - Included water with observation.
+ *   3 - Included water without observation.
+ *
+ * Frequency represents the number of months in which the pixel
+ * was classified as one of these three classes.
+ *
+ * @param {ee.Image} classification
+ * @return {ee.Image}
+ */
+function calculateWaterFrequency(classification) {
+
+  // Identify water classes.
+  var water = classification
+    .gte(1)
+    .and(classification.lte(3));
+
+
+  // Sum the months classified as water.
+  var frequency = water
+    .reduce(ee.Reducer.sum())
+    .selfMask()
+    .rename('freq');
+
+
+  return frequency;
+
+}
+
+
+/*******************************************************************************
+ * 7. VECTORIZATION OF AREAS WITH WATER PRESENCE
+ ******************************************************************************/
+
+/**
+ * Vectorizes areas that have at least one month classified
+ * as water during the year.
+ *
+ * Vectorization is performed by subgrid to divide the spatial processing
+ * and reduce the computational load.
+ *
+ * @param {ee.Image} frequency
+ * @param {ee.FeatureCollection} grid
+ * @return {ee.FeatureCollection}
+ */
+function vectorizeWaterObjects(frequency, grid) {
+
+  // Binary mask of water presence.
+  // Pixels with a frequency greater than zero are considered.
+  var vectorImage = frequency
+    .gt(0)
+    .selfMask();
+
+
+  // Select the subgrids corresponding to the map sheet.
+  var subgrids_grid = subgrids
+    .filterBounds(
+      grid.first().geometry().buffer(-100)
+    )
+    .filterBounds(pais);
+
+
+  // Vectorization by subgrid.
+  var vectors = subgrids_grid.map(function(sub) {
+
+    var subImage = vectorImage.clip(
+      sub.geometry()
+    );
+
+
+    var subVectors = ee.Algorithms.If(
+
+      subImage.bandNames().length().gt(0),
+
+      subImage.reduceToVectors({
+
+        geometry: sub.geometry(),
+
+        scale: scale,
+
+        maxPixels: maxPixels
+
+      }),
+
+      ee.FeatureCollection([])
+
+    );
+
+
+    return ee.FeatureCollection(subVectors);
+
+  });
+
+
+  // Merge the features generated by each subgrid.
+  var vectorsFlattened = vectors.flatten();
+
+
+  return vectorsFlattened;
+
+}
+
+
+/*******************************************************************************
+ * 8. CALCULATION OF STATISTICAL ATTRIBUTES
+ ******************************************************************************/
+
+/**
+ * Calculates attributes for each vectorized object.
+ *
+ * Generated attributes:
+ *   - mean_freq: mean water frequency within the polygon.
+ *   - mean_srtm: mean slope derived from SRTM.
+ *   - year: processed year.
+ *   - grid_name: processing map sheet.
+ *   - region: region identifier.
+ *   - versionOut: output version.
+ *
+ * @param {ee.FeatureCollection} vectors
+ * @param {ee.Image} frequency
+ * @param {Number} year
+ * @param {String} grid_name
+ * @return {ee.FeatureCollection}
+ */
+function calculateObjectStatistics(
+  vectors,
+  frequency,
+  year,
+  grid_name
+) {
+
+  var vectorsWithProperties = vectors.map(function(feature) {
+
+    // Mean frequency within the polygon.
+    var mean_freq = frequency.reduceRegion({
+
+      reducer: ee.Reducer.mean(),
+
+      geometry: feature.geometry(),
+
+      scale: scale,
+
+      bestEffort: true,
+
+      maxPixels: maxPixels
+
+    }).get('freq');
+
+
+    // Mean slope within the polygon.
+    var mean_srtm = slopes.reduceRegion({
+
+      reducer: ee.Reducer.mean(),
+
+      geometry: feature.geometry(),
+
+      scale: scale,
+
+      bestEffort: true,
+
+      maxPixels: maxPixels
+
+    }).get('slope');
+
+
+    // Add attributes.
+    return feature
+
+      .set('mean_freq', mean_freq)
+
+      .set('mean_srtm', mean_srtm)
+
+      .set('year', year)
+
+      .set('grid_name', grid_name)
+
+      .set('region', region_id)
+
+      .set('versionOut', versionOut);
+
+  });
+
+
+  return vectorsWithProperties;
+
+}
+
+
+/*******************************************************************************
+ * 9. EXPORTING VECTOR RESULTS
+ ******************************************************************************/
+
+/**
+ * Exports the vector collection to a Google Earth Engine asset.
+ *
+ * @param {ee.FeatureCollection} collection
+ * @param {Number} year
+ * @param {String} grid_name
+ */
+function exportWaterObjects(collection, year, grid_name) {
+
+  var description =
+    'water_objs_' + year + '_' + grid_name + '_' + versionOut;
+
+
+  var assetId =
+    outputAssetFolder + '/' + description;
+
+
+  Export.table.toAsset({
+
+    collection: collection,
+
+    description: description,
+
+    assetId: assetId
+
+  });
+
+}
+
+
+/*******************************************************************************
+ * 10. MAIN PROCESSING
+ ******************************************************************************/
+
+years.forEach(function(year) {
+
+  print('========================================');
+
+  print('Processing year:', year);
+
+  print('========================================');
+
+
+  /*****************************************************************************
+   * 10.1. CARGA DE CLASIFICACIÓN ANUAL
+   ****************************************************************************/
+
+  var classification = getAnnualClassification(year);
+
+
+  // Display the selected monthly classification.
+  Map.addLayer(
+
+    classification,
+
+    {
+      palette: palette,
+      min: 1,
+      max: 9,
+      bands: vis_month
+    },
+
+    'Classification - ' + year
+
+  );
+
+
+  /*****************************************************************************
+   * 10.2. CÁLCULO DE FRECUENCIA ANUAL
+   ****************************************************************************/
+
+  var frequency = calculateWaterFrequency(
+    classification
+  );
+
+
+  // Display frequency.
+  Map.addLayer(
+
+    frequency,
+
+    {
+      min: 1,
+      max: 12,
+      palette: [
+        'ffffff',
+        '02ffe8',
+        '0066cc',
+        '000066'
+      ]
+    },
+
+    'Water frequency - ' + year,
+
+    false
+
+  );
+
+
+  /*****************************************************************************
+   * 10.3. PROCESAMIENTO POR CARTA
+   ****************************************************************************/
+
+  for (var i = 0; i < grid_names.length; i++) {
+
+    var grid_name = grid_names[i];
+
+    print('Procesando carta:', grid_name);
+
+
+    // Map sheet geometry.
+    var grid = grids.filter(
+      ee.Filter.eq('grid_name', grid_name)
+    );
+
+
+    /***************************************************************************
+     * 10.4. VECTORIZACIÓN
+     **************************************************************************/
+
+    var vectors = vectorizeWaterObjects(
+      frequency,
+      grid
+    );
+
+
+    /***************************************************************************
+     * 10.5. ATRIBUTOS ESTADÍSTICOS
+     **************************************************************************/
+
+    var vectorsWithStatistics = calculateObjectStatistics(
+
+      vectors,
+
+      frequency,
+
+      year,
+
+      grid_name
+
+    );
+
+
+    /***************************************************************************
+     * 10.6. EXPORTACIÓN
+     **************************************************************************/
+
+    if (EXPORT_ASSETS) {
+
+      exportWaterObjects(
+
+        vectorsWithStatistics,
+
+        year,
+
+        grid_name
+
+      );
+
+    }
+
+
+    // Output information for inspection.
+    print(
+      'Vectorized objects - ' + year + ' - ' + grid_name,
+      vectorsWithStatistics.size()
+    );
+
+  }
+
+});
+
+
+/*******************************************************************************
+ * 11. COMPLETION
+ ******************************************************************************/
+
+print('Vectorization processing completed.');
+
+print('Processed years:', years);
+
+print('Processed map sheets:', grid_names);
+
+print('Output version:', versionOut);

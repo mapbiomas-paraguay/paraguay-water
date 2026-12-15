@@ -1,0 +1,267 @@
+/**** Start of imports. If edited, may not auto-convert in the playground. ****/
+var AOI = 
+    /* color: #d63000 */
+    /* shown: false */
+    ee.Geometry.Polygon(
+        [[[-69.93572220804525, -9.556522521264023],
+          [-69.93572220804525, -23.099109536162693],
+          [-57.27947220804525, -23.099109536162693],
+          [-57.27947220804525, -9.556522521264023]]], null, false),
+    geometry = 
+    /* color: #d63000 */
+    /* shown: false */
+    ee.Geometry.Point([-65.20894302299664, -12.265827926953389]),
+    geometry2 = 
+    /* color: #d63000 */
+    /* shown: false */
+    ee.Feature(
+        ee.Geometry.Polygon(
+            [[[-61.30868523358118, -20.715703334154977],
+              [-61.30868523358118, -23.01975335663825],
+              [-58.91366570233118, -23.01975335663825],
+              [-58.91366570233118, -20.715703334154977]]], null, false),
+        {
+          "id_region": 1,
+          "system:index": "0"
+        }),
+    geometry3 = 
+    /* color: #98ff00 */
+    /* shown: false */
+    ee.Feature(
+        ee.Geometry.Polygon(
+            [[[-57.94686882733118, -22.766729902431667],
+              [-57.94686882733118, -24.75747644440933],
+              [-55.95834343670618, -24.75747644440933],
+              [-55.95834343670618, -22.766729902431667]]], null, false),
+        {
+          "id_region": 2,
+          "system:index": "0"
+        });
+/***** End of imports. If edited, may not auto-convert in the playground. *****/
+/**** 
+ * Calcula las estadísticas mensuales de algunos años detallados 
+ * en la parametrización, 
+ * 
+ * en los parámetros se puede definir entre un número de piloto como  
+ * de su interación  
+ * 
+*/
+
+var param = {
+  //pais:'Bolivia', 
+  yearVisualization:2022, // año solo para visualizacion de resultados
+  mes:11, // correponde al mes para visualizar
+  //-------------------------------------------------------
+  // Solo para utilizar con algunos años
+   //yearStats:[2022],// años utilizados para exportar los resultados 
+  //   1985,1986,
+    // 2010,2011,2012,2013,2014//,2015,2016,2017,
+    // ],
+  yearStats: ee.List.sequence(2022,2023).getInfo(),
+  // para utilizar con todos los años
+  // yearStats: ee.List.sequence(1985,2021).getInfo(),
+  //-------------------------------------------------------  
+  
+  stats_biomas: true,
+  // bioma: [201,202,205,206,210,211,212], // còdigos de los biomas de cada pais
+  bioma: [1], 
+  //stats_subregiones: true,
+  //subregiones: [1401,1402,1403,1404,1405,1406,1407,1408,1409,1410,1411], // códigos de las subregiones de andes
+  stats:true, // opción para generar o no la estadístiva
+  unidad:1e6,// 1e4:Hectáreas 1e6 km2 la unidad para el cáculo de superfice de agua
+  //piloto:'classification-01',  //  definido en la linea 54, variable clasif -  Indicar el número de piloto a utilizar para la estadística (CASSIFICACION)
+  iteracion: true, // true - activa la opción para utilizar la iteración (MASK), false - utiliza solo piloto
+  gap: true,// estadisticas del GAP - resultado final
+  //-------------------------------------------------------  
+  Paleta: 'pal-2', // pal-1 - paleta original  /  pal-2 - nueva propuesta de paleta 
+  version: 1
+}
+ 
+
+
+//var table = ee.FeatureCollection('projects/mapbiomas-raisg/DATOS_AUXILIARES/VECTORES/paises-4');
+//var pais = table.filter(ee.Filter.eq('pais', param.pais));
+
+// biomas/regiones de pais
+//var BiomasRas = definir el asset de raste sy se aplica emascaramiento de regiones
+
+//asset dom le vactor limite del procesamiento
+var BiomasVec = ee.FeatureCollection('projects/mapbiomas-paraguay/assets/WATER/AUXILIARY_DATA/geometria_limite_py') // Cambiar las áreas
+//BiomasVec = BiomasVec.map(function(f){ return f.set('id_region',1)})
+print('BiomasVec',BiomasVec)
+
+var BiomasRas = ee.Image('projects/mapbiomas-paraguay/assets/WATER/AUXILIARY_DATA/geometria_limite_py_raster')
+//var BiomasRas = ee.Image(1).clip(BiomasVec)
+
+var clasif = ee.ImageCollection('projects/mapbiomas-paraguay/assets/WATER/COLLECTION-1/00-BETA/classification-01')
+print('clasif',clasif)
+// var ite = ee.ImageCollection('projects/mapbiomas-raisg/PRODUCTOS/AGUA/'+param.pais.toUpperCase()+'/COLECCION1/POSTPROCESSING/02-mask-01')
+var ite = ee.ImageCollection('projects/mapbiomas-paraguay/assets/WATER/COLLECTION-1/00-BETA/POSTPROCESSING/02-mask-01')
+print('ite',ite)
+// var gap = ee.ImageCollection('projects/mapbiomas-raisg/PRODUCTOS/AGUA/'+param.pais.toUpperCase()+'/COLECCION1/POSTPROCESSING/03-gap-01')
+var gap = ee.ImageCollection('projects/mapbiomas-paraguay/assets/WATER/COLLECTION-1/00-BETA/POSTPROCESSING/03-gap-01')
+// var asset_gap = 'projects/mapbiomas-raisg/PRODUCTOS/AGUA/'+param.pais.toUpperCase()+'/COLECCION1/POSTPROCESSING/03-gap-01'
+
+
+var clasif_water = ee.ImageCollection([])
+
+param.yearStats.forEach(function(year){
+  var temp = clasif.filter(ee.Filter.eq('year',year)).mosaic().set('year',year).selfMask()
+  clasif_water = clasif_water.merge(temp)
+})
+print('clasif_water',clasif_water)
+
+var gap_col = gap
+print('gap_col',gap_col)
+
+var years = param.yearStats //años para exportar stats de la prueba piloto-4
+
+var i = clasif_water;
+
+if (param.iteracion){
+var i = ite  
+}
+if (param.gap){
+var i = gap_col 
+}
+print('Asset utilizado para calcular estadísticas',i)
+
+
+
+var geom_stas = ee.FeatureCollection([])
+var MakRegion;
+var Bioma;
+var Region = ee.FeatureCollection([]);
+function getAreasV2(image, region) {
+    var Year;
+    var mes;
+    function convert2featCollection(item) {
+        item = ee.Dictionary(item);
+        var feature = ee.Feature(null)
+            .set('Clase_id', item.get('classe'))
+            .set("area", item.get('sum'))
+            .set("bioma-reg", Bioma)
+            .set("year", yearGlobal)
+            .set("mes", mes);
+            //.set("region", param.region);
+        return feature;
+    }
+    var pixelArea = ee.Image.pixelArea().divide(param.unidad);
+    pixelArea = pixelArea.mask(region);
+    
+    var StatsArea = ee.FeatureCollection([])
+    var reducer, regions,img;
+    reducer = ee.Reducer.sum().group(1, 'classe').group(1, 'featureid');
+    //regions = image.reduce('max').gt(0);
+    //regions = regions.mask(regions.gt(0))
+    regions = ee.Image(1).mask(region).selfMask();
+    
+    // Empezamos a recorrer el ciclo 
+    Year = param.yearVisualization;
+    meses.forEach(function(m){
+      mes = m;
+      img = image.select('w_'+m)
+
+      var areas = pixelArea.addBands(regions).addBands(img)
+          .reduceRegion({
+              reducer: reducer,
+              //geometry: AOI,
+              //geometry:MaskPais.geometry().bounds(),
+              geometry:Region.geometry().bounds(),
+              scale: 30,
+              maxPixels: 1e12
+          });
+  
+      areas = ee.FeatureCollection(
+          ee.List(ee.Dictionary(ee.List(areas.get('groups')).get(0)).get('groups'))
+          .map(convert2featCollection)
+      );
+      StatsArea = StatsArea.merge(areas)
+    })
+    //return areas;
+    //exportar los resultados
+    return StatsArea
+}
+
+
+
+var yearGlobal;
+var meses = [1,2,3,4,5,6,7,8,9,10,11,12]
+var mos,MaskFrec;
+var ResultStats
+var RegionExport = ee.FeatureCollection([])
+var NB, fet
+
+// Paleta de colores
+var pal ={
+  'pal-1':['0000ff','009900','009900','ffffff','000000','ff0000','ff0000','c6c6c6','ffff00'],
+  'pal-2':['0000ff','009900','5af100','ffffff','000000','ff0000','ff60c7','c6c6c6','ffff00'],
+}
+var vis_detec = pal[param.Paleta]
+
+
+
+if (param.stats_biomas){
+
+
+var geom_stas = ee.FeatureCollection([])
+
+param.bioma.forEach(function(bioma){
+  Region = BiomasVec.filter(ee.Filter.eq('id_region',bioma))
+  print('region',Region)
+  MakRegion = BiomasRas.eq(bioma).selfMask()
+  //MakRegion = ee.Image().paint(Region,1)
+  Map.addLayer(MakRegion,{},'MakRegion-'+bioma)
+  
+  //Función para generar las estadísticas de cobertura por año y clase versión 2
+  // corremos en un bucle todos los años
+  
+  ResultStats = ee.FeatureCollection([])
+  Bioma = bioma;
+  years.forEach(function(y){
+    mos = i.filter(ee.Filter.eq('year',y)) 
+          // .filter(ee.Filter.eq('version', param.version))
+           .mosaic()
+            // .mask(MakRegion)
+    NB = mos.bandNames().length().gt(0)          
+    mos = ee.Image(ee.Algorithms.If(NB,mos.mask(MakRegion),ee.Image([])))
+    
+    if (param.stats){
+      yearGlobal = y;
+      // ResultStats = ResultStats.merge(getAreasV2(mos,MaskPais))
+      fet = ee.FeatureCollection(ee.Algorithms.If(NB ,getAreasV2(mos,MakRegion),ee.FeatureCollection([])))
+      ResultStats = ResultStats.merge(fet)
+    }
+  })
+  
+  //Visualizamos 1 mes en particular 
+  Map.addLayer (mos, 
+                {bands: 'w_'+param.mes,palette:vis_detec, min:1, max:9},
+                'detect-Y'+param.yearVisualization+'-M'+param.mes+'-Biom'+bioma, 
+                false
+                );
+  
+  geom_stas = geom_stas.merge(ResultStats)
+  print('Stats calculada para el bioma '+bioma)
+  RegionExport = RegionExport.merge(Region)
+  
+})
+print(geom_stas,' geom_stas')
+var nombre = param.piloto+'-v'+param.version
+if (param.iteracion){
+  nombre = 'iteracion2-'+param.piloto+'-v'+param.version
+}
+if (param.gap){
+  nombre = 'gap-'+param.piloto+'-v'+param.version
+}
+Export.table.toDrive({
+      collection: geom_stas,
+      description: nombre+'-STATS-AGUA-8522-biomasPais',
+      fileFormat: 'CSV',
+      folder: 'DRIVE-EXPORT-STATS-AGUA'
+    });
+
+print('finalizó el script!!')
+}
+
+// Exporta las estadisticas en el CSV

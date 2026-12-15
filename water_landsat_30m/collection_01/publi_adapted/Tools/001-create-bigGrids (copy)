@@ -1,0 +1,194 @@
+
+/**
+ * Export Big Grids for Paraguay.
+ *
+ * MapBiomas Agua Paraguay | Collection 01
+ *
+ * Generates the Big Grid spatial framework by grouping RAISG world-grid
+ * tiles that intersect the Paraguay territorial boundary. Tiles sharing
+ * the same seven-character identifier are dissolved into a single feature.
+ *
+ * Input assets:
+ *   - RAISG world grid:
+ *     projects/mapbiomas-raisg/DATOS_AUXILIARES/VECTORES/grid-world
+ *   - Paraguay first-level administrative boundaries:
+ *     projects/mapbiomas-paraguay/assets/WATER/AUXILIARY_DATA/Territories/PY_LEVEL_1
+ *
+ * Output asset:
+ *   projects/mapbiomas-paraguay/assets/WATER/AUXILIARY_DATA/VECTOR/biggrids-paraguay
+ *
+ * Usage:
+ *   1. Run with CONFIG.runExport = false to inspect the result.
+ *   2. If the preview is correct, set CONFIG.runExport = true.
+ *   3. Run the script again and start the export task from the Tasks tab.
+ */
+
+// -----------------------------------------------------------------------------
+// Configuration
+// -----------------------------------------------------------------------------
+
+var CONFIG = {
+  country: 'Paraguay',
+
+  // Input assets.
+  worldGridAsset:
+    'projects/mapbiomas-raisg/DATOS_AUXILIARES/VECTORES/grid-world',
+
+  countryBoundaryAsset:
+    'projects/mapbiomas-paraguay/assets/WATER/AUXILIARY_DATA/Territories/PY_LEVEL_1',
+
+  // Output asset.
+  outputAsset:
+    'projects/mapbiomas-paraguay/assets/WATER/AUXILIARY_DATA/VECTOR/biggrids-paraguay',
+
+  exportDescription: 'biggrids-paraguay',
+
+  // Big Grid identifier: first seven characters of the original tile name.
+  // Example: SG-21-V-... becomes SG-21-V.
+  gridNameSliceEnd: 7,
+
+  // Maximum error, in meters, allowed during geometry dissolution.
+  dissolveMaxError: 50,
+
+  // Display options.
+  previewCountry: false,
+  previewWorldTiles: false,
+  previewBigGrids: true,
+
+  // Keep false for preview and validation. Set true to create the export task.
+  runExport: false
+};
+
+
+// -----------------------------------------------------------------------------
+// Load input data
+// -----------------------------------------------------------------------------
+
+var worldGrid = ee.FeatureCollection(CONFIG.worldGridAsset);
+var countryBoundary = ee.FeatureCollection(CONFIG.countryBoundaryAsset);
+
+// Use the country boundary as the spatial reference for selecting grid tiles.
+var countryGeometry = countryBoundary.geometry();
+
+
+// -----------------------------------------------------------------------------
+// Select world-grid tiles intersecting Paraguay
+// -----------------------------------------------------------------------------
+
+var countryTiles = worldGrid.filterBounds(countryGeometry);
+
+print('Country boundary:', countryBoundary);
+print('World-grid tiles intersecting Paraguay:', countryTiles.size());
+print(
+  'Intersecting tile names (sample):',
+  countryTiles.limit(20).aggregate_array('name')
+);
+
+
+// -----------------------------------------------------------------------------
+// Create Big Grid identifiers
+// -----------------------------------------------------------------------------
+
+// Add a seven-character grouping identifier to each intersecting tile.
+var tilesWithBigGridName = countryTiles.map(function (feature) {
+  var tileName = ee.String(feature.get('name'));
+  var bigGridName = tileName.slice(0, CONFIG.gridNameSliceEnd);
+
+  return feature.set('bigName', bigGridName);
+});
+
+// Get the distinct Big Grid identifiers.
+var bigGridNames = ee.List(
+  tilesWithBigGridName.aggregate_array('bigName')
+).distinct().sort();
+
+print('Number of distinct Big Grids:', bigGridNames.size());
+print('Big Grid identifiers:', bigGridNames);
+
+
+// -----------------------------------------------------------------------------
+// Group tiles and dissolve their geometries
+// -----------------------------------------------------------------------------
+
+var bigGridFeatures = bigGridNames.map(function (gridName) {
+  var tilesInGroup = tilesWithBigGridName.filter(
+    ee.Filter.eq('bigName', gridName)
+  );
+
+  // Merge the geometries of all tiles sharing the same Big Grid identifier.
+  var dissolvedGeometry = tilesInGroup
+    .geometry(CONFIG.dissolveMaxError)
+    .dissolve(CONFIG.dissolveMaxError);
+
+  return ee.Feature(dissolvedGeometry)
+    .set('pais', CONFIG.country)
+    .set('grid_name', gridName);
+});
+
+var bigGrids = ee.FeatureCollection(bigGridFeatures);
+
+print('Output Big Grid FeatureCollection:', bigGrids);
+print('Number of output Big Grids:', bigGrids.size());
+print('Output properties (sample):', bigGrids.first());
+
+
+// -----------------------------------------------------------------------------
+// Preview results
+// -----------------------------------------------------------------------------
+
+if (CONFIG.previewCountry) {
+  Map.addLayer(
+    countryBoundary,
+    {color: '666666'},
+    'Paraguay boundary',
+    true
+  );
+}
+
+if (CONFIG.previewWorldTiles) {
+  Map.addLayer(
+    countryTiles.style({
+      color: '888888',
+      fillColor: '00000000',
+      width: 0.5
+    }),
+    {},
+    'RAISG world-grid tiles intersecting Paraguay',
+    true
+  );
+}
+
+if (CONFIG.previewBigGrids) {
+  Map.addLayer(
+    bigGrids.style({
+      color: 'FFCC00',
+      fillColor: '00000000',
+      width: 1.5
+    }),
+    {},
+    'Big Grids - Paraguay',
+    true
+  );
+}
+
+Map.centerObject(countryBoundary, 6);
+
+
+// -----------------------------------------------------------------------------
+// Export Big Grids to Google Earth Engine Assets
+// -----------------------------------------------------------------------------
+
+if (CONFIG.runExport) {
+  Export.table.toAsset({
+    collection: bigGrids,
+    description: CONFIG.exportDescription,
+    assetId: CONFIG.outputAsset
+  });
+
+  print('Export task created for:', CONFIG.outputAsset);
+} else {
+  print(
+    'Preview mode: no export task was created. ' +
+    'Set CONFIG.runExport = true to enable export.'
+  );
+}

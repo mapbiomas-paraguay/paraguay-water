@@ -1,0 +1,336 @@
+
+/**
+ * Generate and export the topographic shade mask for Paraguay.
+ *
+ * MapBiomas Agua Paraguay | Collection 01
+ *
+ * Generates a topographic shade mask using mean solar geometry parameters
+ * derived from Landsat 5 and Landsat 8 imagery, combined with the SRTM
+ * Digital Elevation Model.
+ *
+ * The final shade mask combines both Landsat-derived masks using a
+ * maximum reducer and is restricted to the Paraguay territorial boundary.
+ *
+ * Input data:
+ *   - Paraguay territorial boundary (MapBiomas Territories).
+ *   - Landsat 5 Collection 2, Tier 1, Level 2 (2005-2006).
+ *   - Landsat 8 Collection 2, Tier 1, Level 2 (2012-2013).
+ *   - SRTM Digital Elevation Model.
+ *
+ * Output:
+ *   projects/mapbiomas-paraguay/assets/WATER/AUXILIARY_DATA/RASTER/shademask2_v3
+ *
+ * Usage:
+ *   1. Run with CONFIG.runExport = false to inspect the result.
+ *   2. Validate the generated shade mask.
+ *   3. Set CONFIG.runExport = true to create the export task.
+ */
+
+// -----------------------------------------------------------------------------
+// Configuration
+// -----------------------------------------------------------------------------
+
+var CONFIG = {
+
+  // Territorial configuration.
+  country: 'Paraguay',
+  collection: 3,
+  territory: 'POLITICAL_LEVEL_1',
+
+  // Landsat 5 temporal range.
+  landsat5StartDate: '2005-01-01',
+  landsat5EndDate: '2007-01-01',
+
+  // Landsat 8 temporal range.
+  landsat8StartDate: '2012-01-01',
+  landsat8EndDate: '2014-01-01',
+
+  // Input datasets.
+  landsat5Collection: 'LANDSAT/LT05/C02/T1_L2',
+  landsat8Collection: 'LANDSAT/LC08/C02/T1_L2',
+  terrainAsset: 'USGS/SRTMGL1_003',
+
+  // Shade mask parameters.
+  hillShadowDistance: 300,
+  neighborhoodRadius: 30,
+  hillShadowThreshold: 0.9,
+  hillShadeThreshold: 120,
+
+  // Export configuration.
+  outputAsset:
+    'projects/mapbiomas-paraguay/assets/WATER/AUXILIARY_DATA/RASTER/shademask2_v3',
+
+  exportDescription: 'shademask2_v3',
+  exportScale: 30,
+  maxPixels: 1e13,
+
+  // Display options.
+  previewCountry: true,
+  previewShadeMask: true,
+
+  // Keep false for preview and validation.
+  runExport: false
+
+};
+
+
+// -----------------------------------------------------------------------------
+// Load territorial boundary
+// -----------------------------------------------------------------------------
+
+var countryName = CONFIG.country.toUpperCase();
+
+var territoryAsset =
+  'projects/mapbiomas-paraguay/assets/WATER/AUXILIARY_DATA/Territories/PY_LEVEL_1' 
+  
+  
+var region = ee.FeatureCollection(territoryAsset);
+
+var regionGeometry = region.geometry();
+
+// Rasterize the territorial boundary.
+var regionRaster = ee.Image(0)
+  .byte()
+  .paint(region, 1)
+  .rename('region');
+
+print('Country:', CONFIG.country);
+print('Territorial boundary:', region);
+print('Territory asset:', territoryAsset);
+
+
+// -----------------------------------------------------------------------------
+// Load Landsat collections
+// -----------------------------------------------------------------------------
+
+var landsat5 = ee.ImageCollection(CONFIG.landsat5Collection)
+  .filterBounds(regionGeometry)
+  .filterDate(
+    CONFIG.landsat5StartDate,
+    CONFIG.landsat5EndDate
+  );
+
+var landsat8 = ee.ImageCollection(CONFIG.landsat8Collection)
+  .filterBounds(regionGeometry)
+  .filterDate(
+    CONFIG.landsat8StartDate,
+    CONFIG.landsat8EndDate
+  );
+
+print('Landsat 5 image count:', landsat5.size());
+print('Landsat 8 image count:', landsat8.size());
+
+
+// -----------------------------------------------------------------------------
+// Calculate solar geometry parameters
+// -----------------------------------------------------------------------------
+
+// Convert solar elevation angle to solar zenith angle.
+function addSolarZenithAngle(image) {
+
+  var solarElevation = ee.Number(image.get('SUN_ELEVATION'));
+
+  var solarZenith = ee.Number(90).subtract(solarElevation);
+
+  return image.set('SOLAR_ZENITH_ANGLE', solarZenith);
+
+}
+
+// Apply solar zenith conversion to both collections.
+var landsat5Solar = landsat5.map(addSolarZenithAngle);
+var landsat8Solar = landsat8.map(addSolarZenithAngle);
+
+
+// Calculate mean solar azimuth and zenith angles for Landsat 5.
+var meanSAA_L5 = ee.Number(
+  landsat5Solar.aggregate_mean('SUN_AZIMUTH')
+);
+
+var meanSZA_L5 = ee.Number(
+  landsat5Solar.aggregate_mean('SOLAR_ZENITH_ANGLE')
+);
+
+
+// Calculate mean solar azimuth and zenith angles for Landsat 8.
+var meanSAA_L8 = ee.Number(
+  landsat8Solar.aggregate_mean('SUN_AZIMUTH')
+);
+
+var meanSZA_L8 = ee.Number(
+  landsat8Solar.aggregate_mean('SOLAR_ZENITH_ANGLE')
+);
+
+print('Landsat 5 mean solar azimuth:', meanSAA_L5);
+print('Landsat 5 mean solar zenith:', meanSZA_L5);
+
+print('Landsat 8 mean solar azimuth:', meanSAA_L8);
+print('Landsat 8 mean solar zenith:', meanSZA_L8);
+
+
+// -----------------------------------------------------------------------------
+// Load terrain model
+// -----------------------------------------------------------------------------
+
+var terrain = ee.Image(CONFIG.terrainAsset);
+
+
+// -----------------------------------------------------------------------------
+// Generate topographic shade mask
+// -----------------------------------------------------------------------------
+
+function generateShadeMask(solarAzimuth, solarZenith) {
+
+  solarAzimuth = ee.Number(solarAzimuth);
+  solarZenith = ee.Number(solarZenith);
+
+  // Convert solar zenith to solar elevation for hillshade calculation.
+  var solarElevation = ee.Number(90).subtract(solarZenith);
+
+  // Calculate terrain shadow.
+  var hillShadow = ee.Terrain.hillShadow(
+    terrain,
+    solarAzimuth,
+    solarZenith,
+    CONFIG.hillShadowDistance,
+    true
+  );
+
+  // Calculate terrain hillshade.
+  var hillShade = ee.Terrain.hillshade(
+    terrain,
+    solarAzimuth,
+    solarElevation
+  );
+
+  // Calculate local mean of the hill shadow.
+  var hillShadowMean = hillShadow.reduceNeighborhood({
+    reducer: ee.Reducer.mean(),
+    kernel: ee.Kernel.square(
+      CONFIG.neighborhoodRadius,
+      'meters'
+    )
+  });
+
+  // Identify potential shaded areas.
+  var shadeMask = ee.Image(0)
+    .where(
+      hillShadowMean.lte(CONFIG.hillShadowThreshold)
+        .or(hillShade.lte(CONFIG.hillShadeThreshold)),
+      1
+    )
+    .toUint8()
+    .rename('shade_mask2');
+
+  return shadeMask;
+
+}
+
+
+// -----------------------------------------------------------------------------
+// Generate Landsat-specific shade masks
+// -----------------------------------------------------------------------------
+
+var shadeMaskL5 = generateShadeMask(
+  meanSAA_L5,
+  meanSZA_L5
+);
+
+var shadeMaskL8 = generateShadeMask(
+  meanSAA_L8,
+  meanSZA_L8
+);
+
+
+// -----------------------------------------------------------------------------
+// Combine shade masks
+// -----------------------------------------------------------------------------
+
+// Combine Landsat 5 and Landsat 8 masks using the maximum value.
+// A pixel is classified as shaded if either mask identifies it.
+var shadeMask = shadeMaskL5
+  .addBands(shadeMaskL8)
+  .reduce(ee.Reducer.max())
+  .rename('shade_mask2')
+  .toUint8();
+
+
+// Apply the Paraguay territorial mask.
+// Self-mask removes pixels with value zero.
+var shadeMaskFinal = shadeMask
+  .updateMask(regionRaster.eq(1))
+  .selfMask()
+  .rename('shade_mask2')
+  .toUint8();
+
+print('Final shade mask:', shadeMaskFinal);
+
+
+// -----------------------------------------------------------------------------
+// Preview results
+// -----------------------------------------------------------------------------
+
+if (CONFIG.previewCountry) {
+
+  Map.addLayer(
+    region,
+    {color: '666666'},
+    'Paraguay boundary',
+    true
+  );
+
+}
+
+if (CONFIG.previewShadeMask) {
+
+  Map.addLayer(
+    shadeMaskFinal,
+    {
+      min: 1,
+      max: 1,
+      palette: ['FFCC00']
+    },
+    'Topographic shade mask',
+    true
+  );
+
+}
+
+Map.centerObject(regionGeometry, 6);
+
+
+// -----------------------------------------------------------------------------
+// Export shade mask to Google Earth Engine Assets
+// -----------------------------------------------------------------------------
+
+if (CONFIG.runExport) {
+
+  Export.image.toAsset({
+
+    image: shadeMaskFinal,
+
+    description: CONFIG.exportDescription,
+
+    assetId: CONFIG.outputAsset,
+
+    scale: CONFIG.exportScale,
+
+    pyramidingPolicy: {
+      '.default': 'mode'
+    },
+
+    maxPixels: CONFIG.maxPixels,
+
+    region: regionGeometry.bounds()
+
+  });
+
+  print('Export task created:', CONFIG.outputAsset);
+
+} else {
+
+  print(
+    'Preview mode: no export task was created. ' +
+    'Set CONFIG.runExport = true to enable export.'
+  );
+
+}

@@ -1,0 +1,38 @@
+# Credentials and keys / Credenciales y claves
+*.pem
+*.key
+*.p12
+*credentials*.json
+*service-account*.json
+*service_account*.json
+.gitcookies
+.env
+.env.*
+
+# Heavy data (reference assets by GEE path) / Datos pesados (referenciar por ruta GEE)
+*.tif
+*.tiff
+*.zip
+*.shp
+*.shx
+*.dbf
+*.prj
+*.cpg
+*.gpkg
+*.geojson
+*.kml
+*.kmz
+*.csv
+
+# Notebooks and Python / Notebooks y Python
+.ipynb_checkpoints/
+__pycache__/
+*.pyc
+
+# OS and editors / Sistema y editores
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+~$*
