@@ -33,4 +33,3 @@ flowchart LR
 
 - Metodología y scripts de Agua: Regino Acosta, punto focal de Agua · <reginoa579@gmail.com>
 - Este repositorio (estructura, documentación, consultas): Claudia Palacios, gestión de repositorios y documentación técnica, MapBiomas Paraguay · <cpalacios01@gmail.com>
-- Publicación en el repositorio de la Red MapBiomas: Camilo Benítez, punto focal ante la Red, Guyra Paraguay · <camilo.benitez@guyra.org.py>
