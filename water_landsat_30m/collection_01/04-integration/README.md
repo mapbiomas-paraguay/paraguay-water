@@ -4,8 +4,8 @@ Both scripts read the gap-filled result `03-gap-02`, combine the 42 final tiles 
 
 | Step / Paso | File / Archivo | Format / Formato | Product / Producto |
 |---|---|---|---|
-| 4.1 · 6.1 | `Paraguay_Monthly_Water_Export.js` | **B** · 1 image per month, 1 band `water_monthly` (uint8) / 1 imagen por mes | Pixel value = month of detection (1–12) where water is present (classes 1–3); rest masked → `INTEGRATION/paraguay-col1-water-monthly-v1/` / Valor del píxel = mes de detección donde hay agua |
-| 4.2 · 6.2 | `Paraguay_Annual_Water_Export.js` | **A** · 1 multiband image, bands `classification_{year}` 1985–2025 / 1 imagen multibanda | Value 1 = water present in ≥ `FREQ_MIN_MONTHS` (6) months of the year → `INTEGRATION/paraguay-col1-water-annual-v1` / Valor 1 = agua en ≥ 6 meses del año |
+| 4.1 · 6.1 | `Paraguay_Monthly_Water_Export` | **B** · 1 image per month, 1 band `water_monthly` (uint8) / 1 imagen por mes | Pixel value = month of detection (1–12) where water is present (classes 1–3); rest masked → `INTEGRATION/paraguay-col1-water-monthly-v1/` / Valor del píxel = mes de detección donde hay agua |
+| 4.2 · 6.2 | `Paraguay_Annual_Water_Export` | **A** · 1 multiband image, bands `classification_{year}` 1985–2025 / 1 imagen multibanda | Value 1 = water present in ≥ `FREQ_MIN_MONTHS` (6) months of the year → `INTEGRATION/paraguay-col1-water-annual-v1` / Valor 1 = agua en ≥ 6 meses del año |
 
 **How to run / Cómo ejecutar**
 

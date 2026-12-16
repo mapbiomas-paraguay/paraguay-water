@@ -6,7 +6,7 @@ Scripts and execution guide used to produce **Collection 1 of surface water in P
 
 The method combines Spectral Mixture Analysis (SMA) with the SWSC fuzzy water-membership index, topography-conditioned thresholds (SLPPOST) and a shade mask, over 12 BigGrids covering the country. Monthly results are vectorized, refined with masks, completed with temporal gap filling and integrated into national products. The methodological basis is the MapBiomas Water Paraguay Collection 1 ATBD.
 
-> **Important:** the organization of this folder was reviewed with the Water focal point on 16/12/2026. Steps 1 to 3 use the cleaned (`Publi_`) versions from the GEE publication repository, unchanged; integration (step 4) uses the final export scripts and statistics (step 5) the cleaned version. The traceability of each file (step, source, SHA-256) and the open points are in [SOURCES.md](SOURCES.md).
+> Structure reviewed with the Water focal point on 16/12/2026. The origin and SHA-256 of each script are in [SOURCES.md](SOURCES.md).
 
 ---
 
@@ -45,54 +45,58 @@ flowchart LR
 
 Editable diagrams, with responsibilities and assets, are in [`docs/diagrams/`](docs/diagrams/).
 
-## 2. Step by step
+## 2. Before you start
 
-| Step | Script | What it does | What to check |
+- A Google Earth Engine account with write access to `projects/mapbiomas-paraguay/assets/WATER` (below, `PY`) or to your own project.
+- Scripts have no extension: paste the content of each file into a new script in the GEE Code Editor.
+- **Map001 is a module.** Map002 and Map004 load it with `require()` from `users/atodopulmongis04/mapbiomas_agua_py_atp`. If you cannot access that repository, upload [`Map001_module_month_water_py`](02-classification/Map001_module_month_water_py) to your own GEE repository and change the `require()` path in both scripts.
+- If you export to another project, change the `projects/mapbiomas-paraguay/assets/WATER` prefix in every script.
+
+## 3. Step by step
+
+Run the steps in this order. Each step takes the output of the previous one.
+
+| Step | Script | Input → output (`PY/…`) | What to set before running |
 |---|---|---|---|
-| 1.1 | [`001-create-bigGrids`](01-preparation/001-create-bigGrids) | Creates the processing grid (BigGrids) to run by spatial units. | Boundary geometry, source grid, output names and export. |
-| 1.2 | [`002-create-Shademask-v03`](01-preparation/002-create-Shademask-v03) | Builds the topographic shade mask. | DEM and inputs, geometry, resolution, export path. Validate visually. |
-| 1.3 | [`003-create-slppost-v03`](01-preparation/003-create-slppost-v03) | Computes SLPPOST (valley–ridge position) from SRTM, an auxiliary classification variable. | DEM, boundary, scale, band name, output asset. |
-| 2.1 | [`Map001_module_month_water_py`](02-classification/Map001_module_month_water_py) | Function library: Landsat collections, harmonization, masking, SMA fractions, SWSC and temporal functions. **Not run on its own:** Map002 imports it. | Sensors, period 1985–2025, temporal margin, `CLOUD_COVER`, SMA/SWSC parameters. |
-| 2.2 | [`Map002_month_probability`](02-classification/Map002_month_probability) | Runs per year and grid and computes the monthly classification. | Years, BigGrid/chart, `version` (3), shademask and SLPPOST paths, SWSC thresholds (0.67 / 0.4), `ExportAgua` (ships as `false`), destination. **Test with one grid and one year first.** |
-| 2.3 | *(review)* | Classification review and consolidation into `clasificacion-02`. | See open point 1 in [SOURCES.md](SOURCES.md). |
-| 3.1 | [`Map003_vectors`](03-post_classification/Map003_vectors) | Vectorizes water objects per year and spatial unit. | Input classification (`clasificacion-02`), years, grid/sub-grid, `01-VECT-02` folder. |
-| 3.2 | [`Map004_mask`](03-post_classification/Map004_mask) | Builds and applies masks and refinement rules. | Input classification, vectors, auxiliary mask, boundaries, years, output folder (`02A-mask-02` vs `02-mask-02`). |
-| 3.3 | [`Map005_fill_gap`](03-post_classification/Map005_fill_gap) | Fills temporal gaps using 5-year windows. | Years, input mask (`02-mask-02`), temporal parameters, `03-gap-02` output. |
-| 4.1 | [`Paraguay_Monthly_Water_Export.js`](04-integration/Paraguay_Monthly_Water_Export.js) | Merges the 42 final tiles into a national mosaic per year and month and exports one 1-band image (`water_monthly`, uint8) per month to `INTEGRATION/paraguay-col1-water-monthly-v1/`. The pixel value is the month of detection (January = 1 … December = 12). | `y_start` / `y_end`, `RUN_MODE` (`preview` or `export_year`), preview month, national boundary, `03-gap-02` input asset. |
-| 4.2 | [`Paraguay_Annual_Water_Export.js`](04-integration/Paraguay_Annual_Water_Export.js) | Converts the monthly classifications into the annual product: one multiband image `classification_1985 … classification_2025`, value 1 = water in that year. A pixel is annual water if it had water in at least 6 months (`FREQ_MIN_MONTHS`). | `y_start` / `y_end`, `RUN_MODE` (`preview` or `export`), preview years, `FREQ_MIN_MONTHS`, metadata (`v1`, collection 1). |
-| 5.1 | [`004_Stats_Subregiones_mes_col1`](05-statistics/004_Stats_Subregiones_mes_col1) | Monthly surface statistics per sub-region (CSV to Drive), over `clasificacion-02`, `02-mask-02` or `03-gap-02`. | Product, period, sub-regions, confirmed regions raster, folder. |
-| 5.2 | *(review)* | Review of areas by period and region. | Statistics are a control; they do not replace thematic validation. |
-| 6.1–6.2 | *(Brazil team)* | Copies products to `mapbiomas-public` and enables public read access. | Collection, final path, projection, scale, data type, bands, permissions. |
+| 1.1 | [`001-create-bigGrids`](01-preparation/001-create-bigGrids) | national boundary → `AUXILIARY_DATA/VECTOR/biggrids-paraguay` | Nothing; run once per collection. |
+| 1.2 | [`002-create-Shademask-v03`](01-preparation/002-create-Shademask-v03) | SRTM → `AUXILIARY_DATA/RASTER/shademask2_v3` | Nothing; check visually before exporting. |
+| 1.3 | [`003-create-slppost-v03`](01-preparation/003-create-slppost-v03) | SRTM → `AUXILIARY_DATA/RASTER/slppost2_30_v3` | Nothing; check visually before exporting. |
+| 2.1 | [`Map001_module_month_water_py`](02-classification/Map001_module_month_water_py) | — (module) | Not run; see “Before you start”. |
+| 2.2 | [`Map002_month_probability`](02-classification/Map002_month_probability) | Landsat + 1.1–1.3 → `COLLECTION-1/00-BETA/classification_test/` | `years`, grid, and `ExportAgua: true` (it ships as `false`). Test first with one grid and one year. |
+| 2.3 | *(manual)* | `00-BETA/classification_test/` → `COLLECTION-1/01-RESULT/clasificacion-02` | Review the classification and place it in `clasificacion-02`, which steps 3 and 5 read. |
+| 3.1 | [`Map003_vectors`](03-post_classification/Map003_vectors) | `clasificacion-02` → `…/POSTPROCESSING/01-VECT-02` | Years and grid. |
+| 3.2 | [`Map004_mask`](03-post_classification/Map004_mask) | `clasificacion-02` + `01-VECT-02` → `…/POSTPROCESSING/02A-mask-02` | Years and grid. **Map005 reads `02-mask-02`:** both paths must match. |
+| 3.3 | [`Map005_fill_gap`](03-post_classification/Map005_fill_gap) | `02-mask-02` → `…/POSTPROCESSING/03-gap-02` | `startYear` / `endYear` (1985–2025). |
+| 4.1 | [`Paraguay_Monthly_Water_Export`](04-integration/Paraguay_Monthly_Water_Export) | `03-gap-02` → `COLLECTION-1/INTEGRATION/paraguay-col1-water-monthly-v1/` | `y_start` / `y_end`; `RUN_MODE = 'preview'` to check, `'export_year'` to export. |
+| 4.2 | [`Paraguay_Annual_Water_Export`](04-integration/Paraguay_Annual_Water_Export) | `03-gap-02` → `COLLECTION-1/INTEGRATION/paraguay-col1-water-annual-v1` | `RUN_MODE = 'preview'` to check, `'export'` to export; `FREQ_MIN_MONTHS` = 6. |
+| 5.1 | [`004_Stats_Subregiones_mes_col1`](05-statistics/004_Stats_Subregiones_mes_col1) | `clasificacion-02`, `02-mask-02` or `03-gap-02` → CSV in Drive (`DRIVE-EXPORT-STATS-AGUA`) | `years` and `inputProduct` (`'gap'` by default). |
+| 6.1–6.2 | *(Brazil team)* | `INTEGRATION/…` → `projects/mapbiomas-public/assets/paraguay/water/collection1/` | Done by the MapBiomas Brazil team. |
 
-> GeoTIFF files and download links are produced by the Brazil team.
+**Expected result**
+- **Monthly (4.1):** one image per month, band `water_monthly` (uint8). The pixel value is the month of detection (1–12) where there is water; everything else is masked.
+- **Annual (4.2):** one image with bands `classification_1985 … classification_2025`. Value 1 means water in at least 6 months of the year.
 
-## 3. Folder structure
+## 4. Folder structure
 
 ```
 collection_01/
 ├── README.md · README-ES.md     ← this guide
-├── SOURCES.md                   ← step → file → source → SHA-256 · open points
-├── 01-preparation/              ← steps 1.1 to 1.3 (BigGrids, shade, SLPPOST)
-├── 02-classification/           ← steps 2.1 and 2.2 (Map001 and Map002)
-├── 03-post_classification/      ← steps 3.1 to 3.3 (Map003, Map004, Map005)
-├── 04-integration/              ← steps 4.1 and 4.2 (monthly and annual export)
-├── 05-statistics/               ← step 5.1
-├── 06-publication/              ← steps 6.1 and 6.2 (Brazil team)
-└── docs/diagrams/               ← diagrams: workflow, assets, repo map, publication and roles (.drawio)
+├── SOURCES.md                   ← origin and SHA-256 of each script · open points
+├── 01-preparation/              ← 1.1 to 1.3
+├── 02-classification/           ← 2.1 and 2.2
+├── 03-post_classification/      ← 3.1 to 3.3
+├── 04-integration/              ← 4.1 and 4.2
+├── 05-statistics/               ← 5.1
+├── 06-publication/              ← 6.1 and 6.2 (Brazil team)
+└── docs/diagrams/               ← diagrams (.drawio)
 ```
 
-## 4. How to reuse this workflow
-
-1. Request read access to the Water GEE repositories and write access to `projects/mapbiomas-paraguay/assets/WATER`.
-2. Paste the file from this folder into a new GEE script, or open it in the GEE repository listed in [SOURCES.md](SOURCES.md).
-3. Follow the table in section 2 in order. Run Map002 first with one pilot grid and year, and the integration scripts first in `preview` mode.
-4. Map002 and Map004 load the Map001 module with `require()` from the team's GEE repository; check that the path exists in your environment.
-5. For a new collection, copy this folder as `collection_02/` and regenerate `SOURCES.md`.
+For a new collection, copy this folder as `collection_02/` and update `SOURCES.md`.
 
 ## 5. Credits
 
 - **Paraguay Collection 1 production:** MapBiomas Paraguay Water team. Focal point: Regino Acosta.
-- **Methodological basis:** MapBiomas Water modules of the RAISG and Cono Sur networks, adapted to Paraguay (see the `require()` calls in [SOURCES.md](SOURCES.md)).
+- **Methodological basis:** MapBiomas Water modules of the RAISG and Cono Sur networks, adapted to Paraguay.
 - **Repository organization and documentation:** Claudia Palacios.
 
 Full team and contacts in [`water_landsat_30m/README.md`](../README.md).
