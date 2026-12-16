@@ -8,7 +8,7 @@ Monthly and annual surface-water mapping of Paraguay with Landsat imagery (30 m)
 
 | Collection | Folder | Status | Contents |
 |---|---|---|---|
-| Collection 1 (1985–2025) | [`collection_01/`](collection_01/) | Production scripts documented | Workflow in 6 phases (preparation → publication), 12 production GEE scripts, 9 adapted versions for reference, traceability in [`SOURCES.md`](collection_01/SOURCES.md), operational guide and editable diagrams. |
+| Collection 1 (1985–2025) | [`collection_01/`](collection_01/) | Final scripts documented (reviewed 16/12/2026) | Workflow in 6 phases (preparation → publication), 11 GEE scripts (9 from `Publi_` and 2 final export scripts), traceability in [`SOURCES.md`](collection_01/SOURCES.md) and diagrams of the workflow, assets, repository map, publication and roles. |
 
 ```mermaid
 flowchart LR

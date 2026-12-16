@@ -15,8 +15,7 @@ paraguay-water/
         ├── README.md · README-ES.md  ← guía de ejecución paso a paso
         ├── SOURCES.md                ← pasos, archivos, origen en GEE
         ├── 01-preparation/ … 06-publication/
-        ├── publi_adapted/            ← versiones adaptadas (referencia)
-        └── docs/                     ← guía operativa (PDF) y diagramas: flujo, assets, mapa del repo, publicación y roles (.drawio)
+        └── docs/                     ← diagramas: flujo, assets, mapa del repo, publicación y roles (.drawio)
 ```
 
 Empezá por acá: **[Guía de ejecución de la Colección 1](water_landsat_30m/collection_01/README-ES.md)**.

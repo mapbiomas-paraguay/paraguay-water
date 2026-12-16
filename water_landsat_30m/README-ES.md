@@ -8,7 +8,7 @@ Mapeo mensual y anual de agua superficial de Paraguay con imágenes Landsat (30 
 
 | Colección | Carpeta | Estado | Contenido |
 |---|---|---|---|
-| Colección 1 (1985–2025) | [`collection_01/`](collection_01/) | Scripts de producción documentados | Flujo en 6 fases (preparación → publicación), 12 scripts GEE de producción, 9 versiones adaptadas como referencia, trazabilidad en [`SOURCES.md`](collection_01/SOURCES.md), guía operativa y diagramas editables. |
+| Colección 1 (1985–2025) | [`collection_01/`](collection_01/) | Scripts finales documentados (revisados el 16/12/2026) | Flujo en 6 fases (preparación → publicación), 11 scripts GEE (9 de `Publi_` y 2 scripts finales de exportación), trazabilidad en [`SOURCES.md`](collection_01/SOURCES.md) y diagramas del flujo, assets, mapa del repositorio, publicación y roles. |
 
 ```mermaid
 flowchart LR
